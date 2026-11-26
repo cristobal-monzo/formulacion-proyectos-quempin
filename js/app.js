@@ -654,10 +654,17 @@
         items = [
           { icon: ICON.copy, title: 'Duplicar fila', desc: 'Copia justo debajo, con la misma partida', act: 'dup-row', list, uid },
           it ? { icon: ICON.enlace, title: url ? 'Cambiar o quitar enlace de la fuente' : 'Agregar enlace de la fuente', desc: 'Dónde se sacó el costo unitario', act: 'enlace-editar', list, uid } : null,
+          DETALLE[list] ? { sep: true } : null,
+          DETALLE[list] ? { head: 'Mover a otra categoría' } : null
+        ].concat(DETALLE[list] ? itemsMover(list, { uid }) : [], [
           { sep: true },
           { icon: ICON.trash, title: 'Eliminar', act: 'del-row', list, uid, danger: true }
-        ].filter(Boolean);
+        ]).filter(Boolean);
       }
+    } else if (key === 'mover-sel') {
+      // Barra de selección: mueve todas las filas marcadas a otra categoría
+      const list = btn.dataset.list;
+      items = [{ head: 'Mover las filas seleccionadas a' }].concat(itemsMover(list, { sel: true }));
     } else if (key === 'alertas') {
       // Alertas de validación: cada una lleva directo a la fila que hay que corregir
       const ws = state.result.warnings.filter((w) => w.level !== 'info');
@@ -677,6 +684,7 @@
       kind: 'menu', align: btn.dataset.align || 'right', label: btn.getAttribute('aria-label') || btn.textContent.trim(), items,
       onPick: (it) => {
         if (it.catIdx !== undefined) addFromCatalog(it.catIdx);
+        else if (it.act === 'mover-cat') moverACategoria(it.list, it.sel ? [...state.sel[it.list]] : [it.uid], it.to);
         else if (it.act) doAct(it.act, { id: it.id, tab: it.tab, uid: it.uid, list: it.list, dir: it.dir, url: it.url });
       }
     }, extra));
@@ -2282,6 +2290,7 @@
     const n = state.sel[key].size;
     return `<div class="sel-barra" id="sel-barra" ${n ? '' : 'hidden'} role="status">
       <span class="sel-n">${n === 1 ? '1 fila seleccionada' : `${n} filas seleccionadas`}</span>
+      <button type="button" class="btn btn-sm" data-menu="mover-sel" data-list="${key}" data-align="left" aria-haspopup="menu" aria-label="Mover a otra categoría">${ICON.enviar}Mover a…</button>
       <button type="button" class="btn btn-sm btn-danger" data-act="del-sel" data-list="${key}">${ICON.trash}Eliminar</button>
       <button type="button" class="btn btn-sm" data-act="sel-quitar" data-list="${key}">Quitar selección</button>
     </div>`;
@@ -2997,6 +3006,60 @@
     return el.value;
   }
   function findItem(list, uid) { return state.project[list].find((x) => x.uid === uid); }
+
+  /* Mover filas de costo a otra categoría (pedido del usuario, 2026-11-26). Materiales, equipos y
+     otros tienen las mismas columnas: la fila pasa tal cual. La mano de obra se cuenta en personas y
+     días: al salir de ella, su costo por unidad de partida queda como costo unitario (cantidad 1); al
+     entrar, conserva descripción y partida, y las personas y días quedan por completar. */
+  const MO_CAMPOS = ['n1p', 'n1d', 'n2p', 'n2d', 'n3p', 'n3d'];
+  function costoMOUnitario(p, it) {
+    const par = p.parametros || {};
+    const t = [num(par.tarifaN1), num(par.tarifaN2), num(par.tarifaN3)];
+    return num(it.n1p) * num(it.n1d) * t[0] + num(it.n2p) * num(it.n2d) * t[1] + num(it.n3p) * num(it.n3d) * t[2];
+  }
+  function convertirFila(p, it, desde, hacia) {
+    const c = Object.assign({}, it);
+    if (Array.isArray(c.partidas)) c.partidas = c.partidas.slice();
+    if (desde === 'manoObra' && hacia !== 'manoObra') {
+      const costo = costoMOUnitario(p, it);
+      MO_CAMPOS.forEach((k) => delete c[k]);
+      Object.assign(c, { unidad: S.UNIDAD_DEFECTO, cantidad: 1, costoUnitario: Math.round(costo * 100) / 100 });
+    } else if (hacia === 'manoObra' && desde !== 'manoObra') {
+      ['unidad', 'cantidad', 'costoUnitario', 'enlace'].forEach((k) => delete c[k]);
+      MO_CAMPOS.forEach((k) => { c[k] = 0; });
+    }
+    return c;
+  }
+  async function moverACategoria(desde, uids, hacia) {
+    const p = state.project;
+    if (!DETALLE[desde] || !DETALLE[hacia] || desde === hacia) return;
+    const set = new Set(uids);
+    const filas = p[desde].filter((x) => set.has(x.uid));
+    if (!filas.length) return;
+    // A mano de obra no pasa el costo unitario: se avisa antes si alguna fila lo tiene
+    if (hacia === 'manoObra' && filas.some((x) => num(x.costoUnitario) > 0)) {
+      const v = await ask({
+        title: 'Mover a Mano de obra',
+        body: `<p>La mano de obra se calcula con personas y días por nivel. El costo unitario ${filas.length === 1 ? 'de la fila no pasa' : 'de las filas no pasa'}: queda${filas.length === 1 ? '' : 'n'} con la descripción y la partida, para completar personas y días. Ctrl+Z lo deshace.</p>`,
+        buttons: [{ label: 'Cancelar', left: true }, { label: 'Mover', value: 'si' }]
+      });
+      if (v !== 'si') return;
+    }
+    const nuevas = filas.map((x) => convertirFila(p, x, desde, hacia));
+    p[desde] = p[desde].filter((x) => !set.has(x.uid));
+    p[hacia] = p[hacia].concat(nuevas);
+    if (state.sel[desde]) uids.forEach((u) => state.sel[desde].delete(u));
+    recalc(); renderTab(); scheduleSave();
+    const codigos = nuevas.map((x) => (state.lineIdx.get(x.uid) || {}).code).filter(Boolean);
+    const n = nuevas.length;
+    toast(`${n === 1 ? 'Movida' : `${n} filas movidas`} a ${DETALLE[hacia].titulo}${codigos.length ? ` (${codigos.slice(0, 4).join(', ')}${codigos.length > 4 ? '…' : ''})` : ''}. Ctrl+Z lo deshace.`, false, 4000);
+  }
+  function itemsMover(desde, extra) {
+    return COSTOS.filter((k) => k !== desde).map((k) => Object.assign({
+      icon: ICON.enviar, title: DETALLE[k].titulo, act: 'mover-cat', list: desde, to: k,
+      desc: k === 'manoObra' ? 'Queda por completar personas y días' : desde === 'manoObra' ? 'Su costo pasa como costo unitario' : ''
+    }, extra));
+  }
   function focusKeyOf(el) {
     if (!el || !el.dataset) return null;
     if (el.dataset.list && el.dataset.uid) return `[data-list="${el.dataset.list}"][data-uid="${el.dataset.uid}"][data-k="${el.dataset.k}"]${el.type === 'radio' ? ':checked' : ''}`;
