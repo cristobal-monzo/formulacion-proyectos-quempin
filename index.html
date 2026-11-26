@@ -30,6 +30,16 @@
   </form>
 </div>
 
+<!-- Entrar con la cuenta Microsoft 365 de QUEMPIN SPA (2026-11-26, js/cuenta.js): antes de la contraseña del equipo -->
+<div class="viz-gate" id="cuentaGate" style="display:none">
+  <div class="viz-gate-card">
+    <img src="assets/logo-quempin-negativo.png" alt="QUEMPIN">
+    <h2>Formulación de Proyectos</h2>
+    <p class="hint">Entra con tu cuenta de QUEMPIN SPA.</p>
+    <button type="button" id="cuentaEntrar">Entrar con Microsoft</button>
+    <div class="viz-gate-error" id="cuentaError"></div>
+  </div>
+</div>
 <div class="viz-root" id="root" style="display:none">
   <header class="viz-header">
     <div class="viz-container">
@@ -78,6 +88,9 @@
 <script id="llaveFormulador" type="text/plain">{"v":2,"kdf":"PBKDF2-SHA256","it":600000,"sal":"cXVlbXBpbi10YWJsZXJvcy0yMDI2","iv":"NVZupa92NVPSCp9Y","comp":null,"datos":"nIOvzqXVnK4jlnv3MM1oSJ3zbKi+C6fgNB6lM0zk9ttCaRX4VmQ6puo88+4="}</script>
 <!-- js/candado.js: copia de «Visualizador Web/candado.js» de Finanzas QUEMPIN (un test compara las dos). -->
 <script src="js/candado.js"></script>
+<!-- js/cuenta.js: copia de «Visualizador Web/cuenta.js» de Finanzas QUEMPIN (un test compara las dos). La cuenta
+     Microsoft 365 de cada persona (2026-11-26): la misma del Portal, recordada en este navegador. -->
+<script src="js/cuenta.js"></script>
 <!-- js/numeros.js: copia de «Visualizador Web/numeros.js» de Finanzas QUEMPIN (un test compara las dos). Cajas de
      números: seleccionar todo al entrar y punto de miles al escribir; .value sigue dando el número sin formato. -->
 <script src="js/numeros.js"></script>
@@ -140,6 +153,39 @@
   } catch (e) {}
   if (LOCAL && marcaLocal) { unlock(); return; }
 
+  /* Primero la cuenta Microsoft 365 (2026-11-26): sin ella, «Entrar con Microsoft». Dentro del Portal no se pide
+     aquí (Microsoft no se abre dentro de un marco): ya la pidió el Portal, y la cuenta es común al sitio.
+     Con la cuenta, sus iniciales son el usuario (js/usuario.js, quempin_usuario) si su nombre es del equipo. */
+  var cuentaGate = document.getElementById('cuentaGate');
+  var enMarco = window !== window.top;
+  gate.style.visibility = 'hidden';
+  var cuentaLista = typeof QuempinCuenta === 'object' ? QuempinCuenta.listo.catch(function () { return null; }) : Promise.resolve(null);
+  cuentaLista.then(function () {
+    var c = typeof QuempinCuenta === 'object' ? QuempinCuenta.actual() : null;
+    if (c || enMarco) { fijarIniciales(c); seguir(); return; }
+    gate.style.display = 'none';
+    cuentaGate.style.display = '';
+    var err = typeof QuempinCuenta === 'object' ? QuempinCuenta.error() : 'No se pudo cargar el inicio de sesión. Recarga la página.';
+    document.getElementById('cuentaError').textContent = err;
+    var b = document.getElementById('cuentaEntrar');
+    b.disabled = typeof QuempinCuenta !== 'object';
+    b.addEventListener('click', function () {
+      b.disabled = true;
+      QuempinCuenta.entrar().catch(function (e) { document.getElementById('cuentaError').textContent = String(e && e.message || e); b.disabled = false; });
+    });
+    b.focus();
+  });
+  // Los nombres del equipo: los del registro del Portal (un test los compara)
+  var NOMBRES = {"NB": "Nicolás Becker", "ES": "Enzo Saavedra", "CM": "Cristóbal Monzó", "LC": "Lucas Contreras", "MP": "Matías Pérez"};
+  function fijarIniciales(c) {
+    if (!c || typeof QuempinCuenta !== 'object') return;
+    var ini = QuempinCuenta.iniciales(c, NOMBRES);
+    try { if (ini && localStorage.getItem('quempin_usuario') !== ini) localStorage.setItem('quempin_usuario', ini); } catch (e) {}
+  }
+
+  // La contraseña del equipo, como siempre (después de la cuenta)
+  function seguir() {
+
   if (!sobre || !window.crypto || !crypto.subtle || typeof QuempinCandado === 'undefined') {
     gateError.textContent = sobre ? 'Este navegador no puede verificar la contraseña. Actualízalo, o usa Chrome, Edge o Safari al día.'
       : 'Falta la llave de la contraseña en esta versión de la herramienta. Avisa a quien administra las herramientas QUEMPIN.';
@@ -171,6 +217,7 @@
   var clave;
   try { clave = deB64(recordada); } catch (e) { clave = new Uint8Array(0); }
   abre(clave).then(unlock, pedir);
+  }
 })();
 </script>
 </body>
