@@ -30,7 +30,7 @@
   /* Ganadas: la adjudicada y la que ya cerró su ejecución («Cerrada», 2026-10-26). */
   const GANADAS = ['Adjudicada', 'Cerrada'];
   /* Lo que la Planilla de Ingreso debe mostrar según el estado de la oferta (mismo mapa que
-     herramientas.js cambiosParaPlanilla). Un proyecto cerrado sigue «Adjudicado» en la planilla. */
+     herramientas.js cambiosParaPlanilla). Un «Adjudicado» en la planilla también cumple para un proyecto cerrado. */
   // «Cerrada» → «Cerrado» desde el 2026-11-25: la Planilla tiene «Cerrado» desde el 2026-11-09, y el procesador le trae
   // al Formulador el Estado que cambia en la Planilla (formulaciones.alinear_estados de Finanzas, que compara esta tabla)
   const EN_PLANILLA = { 'Enviada': 'Ofertado', 'Adjudicada': 'Adjudicado', 'Cerrada': 'Cerrado', 'Perdida': 'No adjudicado', 'Descartada': 'Descartado' };
@@ -149,10 +149,10 @@
         texto: 'Esperando la respuesta del cliente. Cuando llegue, marca la oferta como Adjudicada o Perdida: lo que sigue depende de eso.' };
     }
     // Cerrada: la ejecución terminó y no se pide nada más (aunque nunca haya pasado por el Análisis Financiero,
-    // como los proyectos de antes). Si la planilla aún no dice «Adjudicado», queda como opción.
+    // como los proyectos de antes). Si la planilla aún no dice «Cerrado» (o «Adjudicado», que también cumple), queda como opción.
     if (h.cerrado) {
       return { etapa: 'cierre', fin: true, corto: 'Cerrado',
-        alternativas: h.planilla.avisada ? undefined : [{ accion: 'exp-planilla', boton: 'Exportar «Adjudicado» a la Planilla…' }],
+        alternativas: h.planilla.avisada ? undefined : [{ accion: 'exp-planilla', boton: 'Exportar «Cerrado» a la Planilla…' }],
         texto: 'Proyecto cerrado: su ejecución terminó y ya no aparece en la Planificación semanal del Portal.'
           + (h.af.cerrado ? ' Lo gastado frente a lo presupuestado ya cuenta en el sesgo real que usa el simulador del paso 5.' : '') };
     }
