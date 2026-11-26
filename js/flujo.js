@@ -31,7 +31,9 @@
   const GANADAS = ['Adjudicada', 'Cerrada'];
   /* Lo que la Planilla de Ingreso debe mostrar según el estado de la oferta (mismo mapa que
      herramientas.js cambiosParaPlanilla). Un proyecto cerrado sigue «Adjudicado» en la planilla. */
-  const EN_PLANILLA = { 'Enviada': 'Ofertado', 'Adjudicada': 'Adjudicado', 'Cerrada': 'Adjudicado', 'Perdida': 'No adjudicado', 'Descartada': 'Descartado' };
+  // «Cerrada» → «Cerrado» desde el 2026-11-25: la Planilla tiene «Cerrado» desde el 2026-11-09, y el procesador le trae
+  // al Formulador el Estado que cambia en la Planilla (formulaciones.alinear_estados de Finanzas, que compara esta tabla)
+  const EN_PLANILLA = { 'Enviada': 'Ofertado', 'Adjudicada': 'Adjudicado', 'Cerrada': 'Cerrado', 'Perdida': 'No adjudicado', 'Descartada': 'Descartado' };
   const igual = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
   /* Lo que se sabe del proyecto, con o sin lo publicado por las demás herramientas.

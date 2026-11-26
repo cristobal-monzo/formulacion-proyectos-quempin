@@ -149,9 +149,9 @@ r = rec({ p: proyecto('Cerrada') });
 check('cerrada sin Análisis Financiero (proyecto antiguo): igual queda cerrada, sin pedir «Pasar a ejecución»', r.siguiente.fin && r.siguiente.etapa === 'cierre'
   && est(r).ejecucion === 'hecha' && est(r).cierre === 'hecha', { s: r.siguiente, e: est(r) });
 check('cerrada sin aviso: avisar «Adjudicado» queda como opción', (r.siguiente.alternativas || []).some((a) => a.accion === 'exp-planilla'), r.siguiente);
-check('cerrada: en la planilla sigue «Adjudicado»', F.EN_PLANILLA.Cerrada === 'Adjudicado' && F.GANADAS.includes('Cerrada'));
+check('cerrada: en la planilla es «Cerrado» (2026-11-25)', F.EN_PLANILLA.Cerrada === 'Cerrado' && F.GANADAS.includes('Cerrada'));
 
-r = rec({ p: proyecto('Cerrada', AVISO('Adjudicado')) });
+r = rec({ p: proyecto('Cerrada', AVISO('Cerrado')) });
 check('cerrada y avisada: sin alternativas', !r.siguiente.alternativas, r.siguiente);
 
 // ---- Perdida y descartada --------------------------------------------------------------------------
