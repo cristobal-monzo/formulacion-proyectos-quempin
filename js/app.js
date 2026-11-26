@@ -653,6 +653,7 @@
         const url = it ? enlaceValido(it.enlace) : '';
         items = [
           { icon: ICON.copy, title: 'Duplicar fila', desc: 'Copia justo debajo, con la misma partida', act: 'dup-row', list, uid },
+          DETALLE[list] ? { icon: ICON.copy, title: 'Copiar para otro proyecto', desc: 'Luego «Pegar» en el otro proyecto', act: 'copiar-fila', list, uid } : null,
           it ? { icon: ICON.enlace, title: url ? 'Cambiar o quitar enlace de la fuente' : 'Agregar enlace de la fuente', desc: 'Dónde se sacó el costo unitario', act: 'enlace-editar', list, uid } : null,
           DETALLE[list] ? { sep: true } : null,
           DETALLE[list] ? { head: 'Mover a otra categoría' } : null
@@ -684,7 +685,8 @@
       kind: 'menu', align: btn.dataset.align || 'right', label: btn.getAttribute('aria-label') || btn.textContent.trim(), items,
       onPick: (it) => {
         if (it.catIdx !== undefined) addFromCatalog(it.catIdx);
-        else if (it.act === 'mover-cat') moverACategoria(it.list, it.sel ? [...state.sel[it.list]] : [it.uid], it.to);
+        else if (it.act === 'copiar-fila') copiarCostos(it.list, [it.uid]);
+        else if (it.act === 'mover-cat')moverACategoria(it.list, it.sel ? [...state.sel[it.list]] : [it.uid], it.to);
         else if (it.act) doAct(it.act, { id: it.id, tab: it.tab, uid: it.uid, list: it.list, dir: it.dir, url: it.url });
       }
     }, extra));
@@ -1141,6 +1143,28 @@
     if (campo && !(app.contains(campo) && (campo.dataset.f || campo.dataset.list || campo.dataset.cat !== undefined))) return;
     e.preventDefault();
     if (rehacer) rehacerCambio(); else deshacerCambio();
+  });
+  /* Ctrl+C copia las filas seleccionadas y Ctrl+V pega lo copiado (2026-11-26), solo en una tabla de
+     costos y fuera de un campo de texto: ahí siguen copiando y pegando texto como siempre. Una casilla
+     de selección cuenta como fuera de un campo. */
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.isComposing || !state.project || !DETALLE[state.tab]) return;
+    const k = (e.key || '').toLowerCase();
+    if (k !== 'c' && k !== 'v') return;
+    if ($('#modal').open || (P && pop.contains(e.target))) return;
+    const t = e.target;
+    const campo = t.closest && t.closest('input:not([type="checkbox"]), textarea, select, [contenteditable="true"]');
+    if (campo) return;
+    if (k === 'c') {
+      const sel = state.sel[state.tab];
+      if (!sel || !sel.size || String(window.getSelection ? window.getSelection() : '').trim()) return;
+      e.preventDefault();
+      copiarCostos(state.tab, [...sel]);
+    } else {
+      if (!leerCopiados()) return;
+      e.preventDefault();
+      pegarCopiados();
+    }
   });
 
   // ---------------------------------------------------------------------------
@@ -2232,6 +2256,7 @@
         <button type="button" class="btn btn-primario btn-sm" data-act="add-row" data-list="${key}">${ICON.plus}Agregar ${cfg.singular}</button>
         ${key === 'otros' ? `<button type="button" class="btn btn-sm" data-menu="catalogo" data-align="left" aria-haspopup="menu" aria-expanded="false">Agregar desde catálogo${ICON.caret}</button>` : ''}
         ${key !== 'manoObra' && window.QPegar ? `<button type="button" class="btn btn-sm" data-act="pegar-filas" data-list="${key}" data-tip="<b>Pegar desde Excel</b>Filas copiadas de una planilla de formulación, de cualquier Excel o de la cotización del Cotizador Histórico: descripción, unidad, cantidad y costo unitario.">${ICON.sheet}Pegar desde Excel</button>` : ''}
+        <span id="pegar-copiados" class="pegar-copiados">${botonPegarCopiados()}</span>
       </div>
       <div class="right">
         <div class="buscar-costos">${ICON.search}<input type="search" id="buscar-${key}" data-buscar="${key}" class="${q ? 'is-set' : ''}" placeholder="Buscar" aria-label="Buscar ${cfg.titulo.toLowerCase()} por descripción o ID" value="${esc(q)}" autocomplete="off"></div>
@@ -2290,6 +2315,7 @@
     const n = state.sel[key].size;
     return `<div class="sel-barra" id="sel-barra" ${n ? '' : 'hidden'} role="status">
       <span class="sel-n">${n === 1 ? '1 fila seleccionada' : `${n} filas seleccionadas`}</span>
+      <button type="button" class="btn btn-sm" data-act="copiar-sel" data-list="${key}" data-tip="<b>Copiar</b>Para pegarlas en otro proyecto (o en este). Ctrl+C también.">${ICON.copy}Copiar</button>
       <button type="button" class="btn btn-sm" data-menu="mover-sel" data-list="${key}" data-align="left" aria-haspopup="menu" aria-label="Mover a otra categoría">${ICON.enviar}Mover a…</button>
       <button type="button" class="btn btn-sm btn-danger" data-act="del-sel" data-list="${key}">${ICON.trash}Eliminar</button>
       <button type="button" class="btn btn-sm" data-act="sel-quitar" data-list="${key}">Quitar selección</button>
@@ -3060,6 +3086,109 @@
       desc: k === 'manoObra' ? 'Queda por completar personas y días' : desde === 'manoObra' ? 'Su costo pasa como costo unitario' : ''
     }, extra));
   }
+
+  /* Copiar costos y pegarlos en otro proyecto (pedido del usuario, 2026-11-26). Lo copiado queda en este
+     navegador (clave propia del Formulador), así sirve en otro proyecto y en otra pestaña. Cada fila lleva
+     el nombre de su partida: al pegar, por omisión, va a la partida que se llama igual en el destino. */
+  const CLAVE_COPIADOS = 'quempin_fp_costos_copiados';
+  function leerCopiados() {
+    try {
+      const c = JSON.parse(localStorage.getItem(CLAVE_COPIADOS) || 'null');
+      return c && DETALLE[c.list] && Array.isArray(c.filas) && c.filas.length ? c : null;
+    } catch (e) { return null; }
+  }
+  function copiarCostos(list, uids) {
+    const p = state.project;
+    if (!p || !DETALLE[list]) return;
+    const set = new Set(uids);
+    const filas = p[list].filter((x) => set.has(x.uid));
+    if (!filas.length) return;
+    const nombre = (u) => { const pt = p.partidas.find((x) => x.uid === u); return pt ? pt.descripcion || '' : ''; };
+    const datos = {
+      v: 1, list, fecha: new Date().toISOString(),
+      origen: { uid: p.uid, codigo: p.codigo || '', version: p.version, titulo: p.titulo || '' },
+      filas: filas.map((x) => {
+        const c = JSON.parse(JSON.stringify(x));
+        delete c.uid;
+        c._partidas = partidasDe(x).map(nombre);
+        delete c.partida; delete c.partidas;
+        return c;
+      })
+    };
+    try { localStorage.setItem(CLAVE_COPIADOS, JSON.stringify(datos)); } catch (e) { toast('No se pudo copiar: el navegador no tiene espacio.', true); return; }
+    pintarPegarCopiados();
+    const n = filas.length;
+    toast(`${n === 1 ? 'Copiada 1 fila' : `Copiadas ${n} filas`} de ${DETALLE[list].titulo.toLowerCase()}. Abre otro proyecto y usa «Pegar ${n} copiad${n === 1 ? 'a' : 'as'}» o Ctrl+V.`, false, 4500);
+  }
+  function botonPegarCopiados() {
+    const c = leerCopiados();
+    if (!c || !state.project) return '';
+    const n = c.filas.length;
+    const que = DETALLE[c.list].titulo.toLowerCase();
+    const de = c.origen.uid === state.project.uid ? 'este proyecto' : `${c.origen.codigo || 'otro proyecto'}${c.origen.version ? ` v${c.origen.version}` : ''}`;
+    return `<button type="button" class="btn btn-sm" data-act="pegar-copiados" data-tip="<b>Pegar lo copiado</b>${n} de ${esc(que)}, copiad${n === 1 ? 'a' : 'as'} de ${esc(de)}. Ctrl+V también.">${ICON.copy}Pegar ${n} ${n === 1 ? 'copiada' : 'copiadas'}${state.tab !== c.list ? ` (${esc(que)})` : ''}</button>`;
+  }
+  /* Repinta solo el botón (otra pestaña copió algo): no redibuja la tabla ni quita el foco */
+  function pintarPegarCopiados() {
+    const span = $('#pegar-copiados');
+    if (span) span.innerHTML = botonPegarCopiados();
+  }
+  window.addEventListener('storage', (e) => { if (e.key === CLAVE_COPIADOS) pintarPegarCopiados(); });
+
+  async function pegarCopiados() {
+    const p = state.project;
+    const c = leerCopiados();
+    if (!p || !c) return;
+    const list = c.list;
+    const cfg = DETALLE[list];
+    if (state.tab !== list) goTab(list);
+    const porNombre = new Map();
+    p.partidas.forEach((pt) => { const k = norm(pt.descripcion).trim(); if (k && !porNombre.has(k)) porNombre.set(k, pt.uid); });
+    const destino = (nombres) => (nombres || []).map((s) => porNombre.get(norm(s).trim())).filter(Boolean);
+    const calzan = c.filas.filter((x) => destino(x._partidas).length).length;
+    const f = state.filtro[list];
+    const porOmision = f && f !== '__none__' ? f : '__origen__';
+    const muestra = c.filas.slice(0, 8);
+    const de = c.origen.uid === p.uid ? 'este mismo proyecto' : [c.origen.codigo, c.origen.titulo].filter(Boolean).join(' · ') || 'otro proyecto';
+    const v = await ask({
+      title: `Pegar ${c.filas.length === 1 ? '1 fila' : `${c.filas.length} filas`} en ${cfg.titulo.toLowerCase()}`,
+      wide: true,
+      body: `<p class="pg-origen">Copiadas de <b>${esc(de)}</b>.</p>
+        <div class="campo"><label for="pc-partida">Partida ${info('Por omisión, cada fila va a la partida de este proyecto que se llama igual que la de origen. Las que no calzan quedan sin partida, para elegirla después.')}</label>
+          <select class="select" id="pc-partida">
+            <option value="__origen__" ${porOmision === '__origen__' ? 'selected' : ''}>La que se llama igual que la de origen (${calzan} de ${c.filas.length} calzan)</option>
+            ${p.partidas.map((pt) => `<option value="${pt.uid}" ${pt.uid === porOmision ? 'selected' : ''}>${codP(pt.uid)} · ${esc(pt.descripcion || 'Sin descripción')}</option>`).join('')}
+            <option value="">Sin partida (elegirla después)</option>
+          </select></div>
+        <div class="tabla-contenedor"><table class="tbl pg-tabla"><thead><tr><th>Descripción</th><th>Partida de origen</th></tr></thead>
+        <tbody>${muestra.map((x) => `<tr><td>${esc(x.descripcion || 'Sin descripción')}</td><td>${esc((x._partidas || []).join(' + ') || '—')}</td></tr>`).join('')}</tbody></table></div>
+        ${c.filas.length > muestra.length ? `<p class="hint">…y ${plural(c.filas.length - muestra.length, 'fila')} más.</p>` : ''}`,
+      buttons: [{ label: 'Olvidar lo copiado', value: 'olvidar', left: true }, { label: 'Cancelar' }, { label: 'Pegar', value: 'ok', primary: true }]
+    });
+    if (v === 'olvidar') {
+      try { localStorage.removeItem(CLAVE_COPIADOS); } catch (e) { /* sin acceso: no hay nada que olvidar */ }
+      pintarPegarCopiados();
+      toast('Listo: ya no hay costos copiados.');
+      return;
+    }
+    if (v !== 'ok') return;
+    const elegida = $('#pc-partida') ? $('#pc-partida').value : porOmision;
+    const nuevas = c.filas.map((x) => {
+      const it = Object.assign(cfg.factory(''), JSON.parse(JSON.stringify(x)), { uid: S.uid() });
+      delete it._partidas;
+      const uids = elegida === '__origen__' ? [...new Set(destino(x._partidas))] : elegida ? [elegida] : [];
+      it.partida = uids[0] || '';
+      if (uids.length > 1) it.partidas = uids;
+      return it;
+    });
+    p[list].push(...nuevas);
+    recalc();
+    renderTab();
+    nuevas.forEach((it) => flashRow(it.uid));
+    scheduleSave();
+    const sin = nuevas.filter((x) => !x.partida).length;
+    toast(`${plural(nuevas.length, 'fila pegada', 'filas pegadas')} en ${cfg.titulo.toLowerCase()}${sin ? ` · ${sin} sin partida: elígela en cada fila` : ''}. Ctrl+Z lo deshace.`, false, 4500);
+  }
   function focusKeyOf(el) {
     if (!el || !el.dataset) return null;
     if (el.dataset.list && el.dataset.uid) return `[data-list="${el.dataset.list}"][data-uid="${el.dataset.uid}"][data-k="${el.dataset.k}"]${el.type === 'radio' ? ':checked' : ''}`;
@@ -3816,6 +3945,8 @@
           break;
         }
         case 'sel-quitar': state.sel[d.list].clear(); state.selAncla = null; pintarSeleccion(d.list); break;
+        case 'copiar-sel': copiarCostos(d.list, [...state.sel[d.list]]); break;
+        case 'pegar-copiados': await pegarCopiados(); break;
         case 'del-sel': {
           const list = d.list;
           const set = state.sel[list];
