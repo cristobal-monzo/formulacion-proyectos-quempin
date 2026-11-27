@@ -383,6 +383,60 @@ const texto = (page, sel) => page.$eval(sel, (e) => e.textContent.replace(/\s+/g
     await wait(400);
     check('volver a «Con fecha» muestra fechas otra vez', /^\d{2}-\d{2}-\d{4}$/.test((await filas())[0].ini) && !!(await page.$('#g-inicio')), (await filas())[0].ini);
 
+    // 16d. Dibujar una tarea en la lámina (2026-11-27): arrastrar o marcar dos puntos abre una ventana flotante
+    ff = await filas();
+    const caja = async (uid) => page.$eval(`#g-lienzo .g-barra[data-uid="${uid}"]`, (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, y: r.top + r.height / 2 }; });
+    const bDes = await caja(ff[1].uid), bLim = await caja(ff[2].uid), bMon = await caja(ff[3].uid);
+    await page.locator('#g-lienzo').scrollIntoViewIfNeeded();
+    // Arrastrar de derecha a izquierda en la fila de Montaje: de la última hora de Limpieza al inicio de Desmontar
+    await page.mouse.move(bLim.r - 3, bMon.y);
+    await page.mouse.down();
+    await page.mouse.move((bLim.r + bDes.l) / 2, bMon.y, { steps: 4 });
+    check('al arrastrar se ve la franja del período', await page.$eval('#g-lienzo .g-sel', (e) => !e.hidden));
+    await page.mouse.move(bDes.l + 3, bMon.y, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForSelector('#g-ficha:not([hidden])');
+    check('se abre la ventana flotante con el período (19-10 → 26-10, 5 hábiles con el feriado)', (await texto(page, '#g-ficha .g-ficha-per')) === '19-10-2026 → 26-10-2026 · 5 días hábiles', await texto(page, '#g-ficha .g-ficha-per'));
+    check('…con el foco en el nombre y como tarea por defecto', await page.evaluate(() => document.activeElement.name === 'nombre' && document.querySelector('#g-ficha select').value === ''));
+    await wait(250);
+    check('sin ayuda negra encima de la ventana', !(await page.$eval('#tooltip', (e) => e.classList.contains('show'))));
+    await page.screenshot({ path: path.join(SHOTS, '7-dibujar-tarea.png') });
+    await page.keyboard.type('Pintura de soportes');
+    await page.fill('#g-ficha input[name="responsable"]', 'Técnico');
+    await page.keyboard.press('Enter');
+    await wait(400);
+    ff = await filas();
+    const pint = ff[ff.length - 1];
+    check('Enter agrega la tarea al final, con el período dibujado', ff.length === 5 && pint.nombre === 'Pintura de soportes' && pint.n === '3' && pint.dias === '5' && pint.ini === '19-10-2026' && pint.fin === '26-10-2026', pint);
+    check('la ventana se cierra y la franja se va', await page.$eval('#g-ficha', (e) => e.hidden) && await page.$eval('#g-lienzo .g-sel', (e) => e.hidden));
+    // Dos puntos en la fila de la subtarea 1.1: la ventana propone «Subtarea de 1»
+    const bDes2 = await caja(ff[1].uid), bLim2 = await caja(ff[2].uid);
+    await page.mouse.click(bLim2.l + 3, bDes2.y);
+    await wait(150);
+    check('el primer punto queda marcado y pide el término', await page.$eval('#g-lienzo .g-sel', (e) => !e.hidden && e.textContent.includes('Marca el término')));
+    await page.keyboard.press('Escape');
+    await wait(100);
+    check('Esc lo cancela', await page.$eval('#g-lienzo .g-sel', (e) => e.hidden));
+    await page.mouse.click(bLim2.l + 3, bDes2.y);
+    await wait(150);
+    await page.mouse.click(bLim2.r - 3, bDes2.y);
+    await page.waitForSelector('#g-ficha:not([hidden])');
+    check('dos puntos abren la ventana, propuesta como subtarea de 1', await page.$eval('#g-ficha select', (e) => e.value) === ff[0].uid && /Subtarea de 1/.test(await page.$eval('#g-ficha select', (e) => e.selectedOptions[0].textContent)));
+    await page.fill('#g-ficha input[name="nombre"]', 'Prueba de quemador');
+    await page.fill('#g-ficha input[name="pred"]', '1.1');
+    await page.click('#g-ficha button[type="submit"]');
+    await wait(400);
+    ff = await filas();
+    const pq = ff.find((x) => x.nombre === 'Prueba de quemador');
+    check('queda como 1.3, con su predecesora 1.1, del 22-10 al 26-10', !!pq && pq.n === '1.3' && pq.pred === '1.1' && pq.ini === '22-10-2026' && pq.fin === '26-10-2026', pq);
+    await page.keyboard.press('Control+z');
+    await wait(300);
+    check('Ctrl+Z la quita', !(await filas()).some((x) => x.nombre === 'Prueba de quemador'));
+    // Un clic en una barra sigue llevando a su fila
+    await page.click(`#g-lienzo .g-barra[data-uid="${ff[2].uid}"]`);
+    await wait(300);
+    check('clic en una barra no dibuja: lleva a su fila', await page.$eval('#g-ficha', (e) => e.hidden) && await page.evaluate((u) => document.activeElement.matches(`[data-g="nombre"][data-gt="${u}"]`), ff[2].uid));
+
     // 17. El Formulador ya no tiene la Carta Gantt
     await page.goto(`${RAIZ}index.html#/p/${UID}/resumen`);
     await page.waitForSelector('#tabs .paso-tab');

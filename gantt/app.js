@@ -118,7 +118,9 @@
   }
   document.addEventListener('mousemove', (e) => {
     const el = e.target.closest && e.target.closest('[data-tip]');
-    if (!el) { tip.classList.remove('show'); return; }
+    // Sin ayudas mientras se dibuja una tarea en la lámina o está abierta su ventana
+    const dibujando = typeof dib !== 'undefined' && (dib.arrastre || dib.pendiente !== null || !ficha.hidden);
+    if (!el || dibujando) { tip.classList.remove('show'); return; }
     tip.innerHTML = el.dataset.tip;
     tip.classList.add('show');
     placeTip(e.clientX, e.clientY);
@@ -292,6 +294,7 @@
   // ---- Rutas ----------------------------------------------------------------------------------
   function route() {
     closePop();
+    if (typeof cerrarFicha === 'function') cerrarFicha();
     const dlg = $('#modal');
     if (dlg.open) dlg.close();
     if (saveTimer) guardarYa();
@@ -476,6 +479,7 @@
     const ayuda = `<p><b>Crear desde las partidas</b> agrega una tarea por partida del proyecto del Formulador, una tras otra, con la duración que sugiere su mano de obra (días por unidad × cantidad, con una cuadrilla), más un hito de inicio y uno de entrega. Todo se puede cambiar.</p>
       <p><b>Predecesoras</b>: el N° de las tareas que van antes, separados por coma. <b>2</b> = empieza cuando termina la 2; <b>2CC</b> = empieza cuando empieza la 2; <b>2FF</b> = termina cuando termina la 2. <b>+n</b> o <b>−n</b> suma o resta días: <b>2+3</b> empieza tres días después de que termina la 2.</p>
       <p><b>Subtareas</b>: con <b>+ Subtarea</b> o el menú ⋯ de una tarea (<b>Agregar subtarea</b>, <b>Pasar a subtarea</b>; también Alt+Shift+→ y Alt+Shift+←) una tarea queda dentro de la de arriba: 1 Mantenimiento quemador, 1.1 Desmontar quemador, 1.2 Limpieza… La tarea principal resume a las suyas: sus días, fechas y avance salen de ellas. En predecesoras se escribe <b>1.2</b>; escribir <b>1</b> espera a que terminen todas las subtareas de la 1.</p>
+      <p><b>Dibujar una tarea</b>: en un espacio libre de la lámina, arrastra el mouse del primer al último día (en cualquier sentido) o marca dos puntos. Se abre una ventana para su nombre, si va como subtarea, su responsable y sus predecesoras. La tarea dura los días del período y empieza «no antes de» su primer día. Esc cancela.</p>
       <p><b>Fechas abiertas</b> (en «Carta y calendario»): sin fecha fija, el programa se muestra en semanas desde el inicio: <b>Sem 1 · lun</b>, Sem 2… En «No antes de» se escribe S2, S3 mié o día 8.</p>
       <p><b>No antes de</b> fija la fecha más temprana de una tarea. La <b>ruta crítica</b>, en naranja, son las tareas sin holgura: si una se atrasa, se atrasa el término del proyecto.</p>
       <p>Los días son <b>hábiles</b> (lunes a viernes, sin los días no laborables que indiques) o <b>corridos</b>, según el calendario. Ctrl+Z deshace y Ctrl+Y rehace.</p>`;
@@ -561,7 +565,7 @@
         <span><i class="gl-barra"></i>Tarea</span><span><i class="gl-barra gl-critica"></i>Ruta crítica</span>
         <span><i class="gl-barra gl-avance"></i>Avance</span><span><i class="gl-holgura"></i>Holgura</span>
         <span><i class="gl-grupo"></i>Tarea principal</span><span><i class="gl-rombo"></i>Hito</span><span><i class="gl-hoy"></i>Hoy</span>
-        <span class="muted gl-nota">Pasa el mouse por una barra para ver el detalle; con un clic vas a su fila.</span>
+        <span class="muted gl-nota">Pasa el mouse por una barra para ver el detalle; con un clic vas a su fila. Arrastra en un espacio libre (o marca dos puntos) para crear una tarea.</span>
       </div>
       <div class="tbl-toolbar g-toolbar">
         <div class="left"><span class="seccion-titulo">Tareas <span class="tn">${plural(g.tareas.length, 'fila')}</span></span></div>
@@ -643,12 +647,218 @@
     ley('gl-grupo', res.tareas.some((t) => t.grupo));
     ley('gl-avance', conDur.some((t) => Number(t.avance) > 0));
     ley('gl-rombo', res.tareas.some((t) => t.hito));
-    pintar(cont, QG.svg(QG.dibujo(res, res.tareas, {
+    const lam = QG.dibujo(res, res.tareas, {
       ancho, escala, columnas: false, filaAlto: 26, cabeceraAlto: 38, size: 11, pantalla: true, etiquetas: true, hoy,
-      nombreAncho: Math.round(Math.max(170, Math.min(280, ancho * 0.24)))
-    })));
+      nombreAncho: Math.round(Math.max(170, Math.min(280, ancho * 0.24))),
+      // Lugar libre después del término, para dibujar ahí tareas nuevas con el mouse
+      margenFinal: Math.max(10, Math.round((res.termino - res.inicio) * 0.25))
+    });
+    dib.eje = Object.assign({ ancho: lam.ancho, alto: lam.alto }, lam.eje);
+    dib.res = res;
+    pintar(cont, QG.svg(lam));
+    if (!$('.g-sel', cont)) cont.insertAdjacentHTML('beforeend', '<div class="g-sel" hidden><span class="g-sel-t"></span></div>');
+    mostrarSel();
     if (enfoque) marcar(enfoque);
   }
+  // ---- Dibujar una tarea en la lámina (pedido del usuario, 2026-11-27) -------------------------
+  /* En el espacio de tiempo de la lámina se arrastra el mouse de un día a otro (en cualquier sentido) o
+     se marcan dos puntos: inicio y término. Se abre una ventana flotante pequeña para el nombre, dónde
+     va (tarea o subtarea de…), responsable y predecesoras. La tarea nueva dura los días laborables del
+     período y lleva «no antes de» = su primer día: queda donde se dibujó (las predecesoras pueden
+     correrla más tarde). */
+  const dib = { eje: null, res: null, arrastre: null, pendiente: null, sel: null };
+  /* Un punto del mouse en la lámina: { x, y (en puntos de la lámina), d (día o null fuera del tiempo), fila } */
+  function puntoLamina(ev) {
+    const e = dib.eje;
+    const sv = $('#g-lienzo svg');
+    if (!e || !sv) return null;
+    const r = sv.getBoundingClientRect();
+    if (!r.width) return null;
+    const k = e.ancho / r.width;
+    const x = (ev.clientX - r.left) * k, y = (ev.clientY - r.top) * k;
+    const d = x < e.x0 || x > e.x1 ? null : Math.max(e.d0, Math.min(e.d1 - 1, e.d0 + Math.floor((x - e.x0) / e.px)));
+    const i = Math.floor((y - e.H) / e.F);
+    return { x, y, d, fila: y >= e.H && i >= 0 && i < e.filas.length ? e.filas[i] : null, dentro: y >= e.H && y <= e.alto };
+  }
+  /* El período marcado: días laborables, primer día laborable y su texto */
+  function periodo(a, b) {
+    const res = dib.res;
+    const lo = Math.min(a, b), hi = Math.max(a, b);
+    const cal = res.calendario;
+    const ia = cal.indice(lo), ib = cal.indice(hi + 1);
+    const dias = Math.max(1, ib - ia);
+    const ini = cal.fecha(ia), fin = cal.fecha(ia + dias - 1);
+    const unidad = cal.habiles ? (dias === 1 ? 'día hábil' : 'días hábiles') : (dias === 1 ? 'día' : 'días');
+    return { lo, hi, dias, ini, fin, texto: `${fechaG(ini, res.abiertas)} → ${fechaG(fin, res.abiertas)} · ${dias} ${unidad}` };
+  }
+  /* La franja naranja sobre la lámina (encima del SVG; no lo redibuja) */
+  function mostrarSel() {
+    const cont = $('#g-lienzo');
+    const el = cont && $('.g-sel', cont);
+    if (!el) return;
+    const sel = dib.sel || (dib.pendiente !== null ? { a: dib.pendiente, b: dib.pendiente, punto: true } : null);
+    const e = dib.eje, sv = $('svg', cont);
+    if (!sel || !e || !sv) { el.hidden = true; return; }
+    const rs = sv.getBoundingClientRect(), rc = cont.getBoundingClientRect();
+    const k = rs.width / e.ancho;
+    const lo = Math.min(sel.a, sel.b), hi = Math.max(sel.a, sel.b);
+    const X = (d) => e.x0 + (d - e.d0) * e.px;
+    el.hidden = false;
+    el.classList.toggle('punto', !!sel.punto);
+    el.style.left = `${rs.left - rc.left + cont.scrollLeft + X(lo) * k}px`;
+    el.style.width = `${Math.max(2, (X(hi + 1) - X(lo)) * k)}px`;
+    el.style.top = `${rs.top - rc.top + cont.scrollTop + e.H * k}px`;
+    el.style.height = `${(e.alto - e.H) * k}px`;
+    texto($('.g-sel-t', el), sel.punto ? 'Marca el término' : periodo(sel.a, sel.b).texto);
+  }
+  function limpiarSel() {
+    dib.sel = null;
+    dib.pendiente = null;
+    dib.arrastre = null;
+    mostrarSel();
+  }
+  app.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || !state.carta || !ev.target.closest || !ev.target.closest('#g-lienzo svg')) return;
+    if (ev.target.closest('.g-barra')) return;   // la barra lleva a su fila
+    const p = puntoLamina(ev);
+    if (!p || p.d === null || !p.dentro) return;
+    ev.preventDefault();
+    cerrarFicha(false);
+    dib.arrastre = { d: p.d, x: ev.clientX, y: ev.clientY, fila: p.fila, movio: false };
+    try { $('#g-lienzo').setPointerCapture(ev.pointerId); } catch (e) { /* sin captura */ }
+  });
+  app.addEventListener('pointermove', (ev) => {
+    const cont = $('#g-lienzo');
+    if (!cont || !state.carta) return;
+    const a = dib.arrastre;
+    const p = puntoLamina(ev);
+    if (!a) {
+      // Cruz sobre el espacio de tiempo libre: ahí se puede dibujar
+      const libre = p && p.d !== null && p.dentro && !(ev.target.closest && ev.target.closest('.g-barra'));
+      cont.classList.toggle('g-dibujable', !!libre);
+      if (libre && dib.pendiente !== null) { dib.sel = { a: dib.pendiente, b: p.d }; mostrarSel(); }
+      return;
+    }
+    if (!p || p.d === null) return;
+    if (Math.abs(ev.clientX - a.x) > 4) a.movio = true;
+    if (a.movio) { dib.sel = { a: a.d, b: p.d }; mostrarSel(); }
+  });
+  app.addEventListener('pointerup', (ev) => {
+    const a = dib.arrastre;
+    if (!a) return;
+    dib.arrastre = null;
+    const p = puntoLamina(ev);
+    const d = p && p.d !== null ? p.d : (dib.sel ? dib.sel.b : a.d);
+    if (a.movio) { dib.sel = { a: a.d, b: d }; dib.pendiente = null; abrirFicha(ev, a.fila); return; }
+    if (dib.pendiente === null) {
+      // Primer punto: falta el término
+      dib.pendiente = a.d;
+      dib.fila = a.fila;
+      dib.sel = null;
+      mostrarSel();
+      toast('Marca el término de la tarea · Esc cancela');
+      return;
+    }
+    dib.sel = { a: dib.pendiente, b: a.d };
+    dib.pendiente = null;
+    abrirFicha(ev, dib.fila || a.fila);
+  });
+
+  /* La ventana flotante de la tarea nueva */
+  const ficha = document.createElement('div');
+  ficha.id = 'g-ficha';
+  ficha.className = 'g-ficha';
+  ficha.setAttribute('role', 'dialog');
+  ficha.setAttribute('aria-label', 'Nueva tarea');
+  ficha.hidden = true;
+  ($('#root') || document.body).appendChild(ficha);   // dentro de .viz-root: sus colores, letra y modo oscuro
+  function abrirFicha(ev, filaUid) {
+    if (!dib.sel || !state.carta) return;
+    const g = state.carta.gantt;
+    const est = QG.estructura(g.tareas);
+    const per = periodo(dib.sel.a, dib.sel.b);
+    // Dónde va: por defecto, la tarea principal de la fila donde se empezó a dibujar
+    const i = filaUid ? g.tareas.findIndex((t) => t.uid === filaUid) : -1;
+    const sugerida = i < 0 ? '' : est[i].nivel === 2 ? g.tareas[est[i].padre].uid : est[i].hijos.length ? g.tareas[i].uid : '';
+    const principales = g.tareas.map((t, k) => ({ t, e: est[k] })).filter((x) => x.e.nivel === 1 && !(x.t.hito && !x.e.hijos.length));
+    ficha.innerHTML = `<form class="g-ficha-f" autocomplete="off">
+      <div class="g-ficha-cab"><b>Nueva tarea</b><span class="g-ficha-per">${esc(per.texto)}</span>
+        <button type="button" class="icon-btn" data-ficha="cerrar" aria-label="Cerrar">${ICON.x}</button></div>
+      <label class="campo"><span class="lbl">Nombre</span><input class="input" name="nombre" required placeholder="Ej.: Montaje de plataformas"></label>
+      <label class="campo"><span class="lbl">Va como</span><select class="input" name="dentro">
+        <option value="">Tarea (al final de la carta)</option>
+        ${principales.map((x) => `<option value="${esc(x.t.uid)}" ${x.t.uid === sugerida ? 'selected' : ''}>Subtarea de ${esc(x.e.num)} · ${esc(x.t.nombre || 'Sin nombre')}</option>`).join('')}
+      </select></label>
+      <div class="g-ficha-fila">
+        <label class="campo"><span class="lbl">Responsable <span class="opc">(opcional)</span></span><input class="input" name="responsable"></label>
+        <label class="campo"><span class="lbl">Predecesoras <span class="opc">(opcional)</span></span><input class="input" name="pred" placeholder="Ej.: 3, 1.2"></label>
+      </div>
+      <div class="g-ficha-acc"><button type="button" class="btn btn-sm" data-ficha="cerrar">Cancelar</button><button type="submit" class="btn btn-primario btn-sm">Agregar tarea</button></div>
+    </form>`;
+    ficha.hidden = false;
+    tip.classList.remove('show');
+    // Al lado de la franja (a la derecha o, si no cabe, a la izquierda), a la altura del mouse
+    const w = ficha.offsetWidth, h = ficha.offsetHeight;
+    const banda = $('#g-lienzo .g-sel');
+    const rb = banda && !banda.hidden ? banda.getBoundingClientRect() : { left: ev.clientX, right: ev.clientX };
+    let left = rb.right + 12;
+    if (left + w > window.innerWidth - 8) left = rb.left - w - 12;
+    if (left < 8) left = Math.max(8, Math.min(ev.clientX + 12, window.innerWidth - w - 8));
+    const top = Math.max(8, Math.min(ev.clientY - 60, window.innerHeight - h - 8));
+    ficha.style.left = `${left}px`;
+    ficha.style.top = `${top}px`;
+    $('input[name="nombre"]', ficha).focus();
+  }
+  function cerrarFicha(limpiar) {
+    if (!ficha.hidden) { ficha.hidden = true; ficha.innerHTML = ''; }
+    if (limpiar !== false) limpiarSel();
+  }
+  ficha.addEventListener('click', (ev) => { if (ev.target.closest('[data-ficha="cerrar"]')) cerrarFicha(); });
+  ficha.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cerrarFicha(); } });
+  ficha.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    if (!dib.sel || !state.carta) { cerrarFicha(); return; }
+    const f = ev.target;
+    const nombre = f.nombre.value.trim();
+    if (!nombre) { f.nombre.focus(); return; }
+    const per = periodo(dib.sel.a, dib.sel.b);
+    const ts = state.carta.gantt.tareas;
+    antes();
+    const t = nuevaTarea({ nombre, responsable: f.responsable.value.trim(), duracion: per.dias, noAntesDe: QG.aIso(per.ini), nivel: 1 });
+    const dentro = f.dentro.value;
+    const p = dentro ? ts.findIndex((x) => x.uid === dentro) : -1;
+    if (p >= 0) {
+      const est = QG.estructura(ts);
+      t.nivel = 2;
+      ts.splice(p + 1 + est[p].hijos.length, 0, t);
+    } else ts.push(t);
+    const txt = f.pred.value.trim();
+    let errores = [];
+    if (txt) {
+      const r = QG.leerPredecesoras(txt, ts, t.uid);
+      t.predecesoras = r.lista;
+      errores = r.errores;
+    }
+    cerrarFicha();
+    renderCarta();
+    guardarPronto();
+    flashRow(t.uid);
+    const hecho = programa().tareas.find((x) => x.uid === t.uid);
+    const num = hecho ? hecho.num : '';
+    if (errores.length) toast(errores.join(' '), true);
+    else if (hecho && hecho.dIni !== per.ini) toast(`Tarea ${num} agregada; sus predecesoras la corren a ${fechaG(hecho.dIni, dib.res && dib.res.abiertas)}.`);
+    else toast(`Tarea ${num} agregada: ${per.texto}`);
+  });
+  document.addEventListener('mousedown', (ev) => {
+    if (ficha.hidden || ficha.contains(ev.target) || (ev.target.closest && ev.target.closest('#g-lienzo'))) return;
+    cerrarFicha();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && ficha.hidden && (dib.pendiente !== null || dib.sel)) limpiarSel();
+  });
+  const lienzoScroll = (ev) => { if (ev.target && ev.target.id === 'g-lienzo') mostrarSel(); };
+  document.addEventListener('scroll', lienzoScroll, true);
+
   /* Une la fila de la tabla con su barra en la lámina: al pasar el mouse por una se marca la otra */
   let enfoque = null;
   function marcar(uid) {
@@ -1100,6 +1310,8 @@
     const mb = e.target.closest('[data-menu]');
     if (mb) { if (P && P.anchor === mb) closePop(); else if (mb.dataset.menu === 'carta') menuCarta(mb); else menuTarea(mb); return; }
     const gb = e.target.closest('#g-lienzo [data-uid]');
+    // En el espacio de tiempo, la franja de la fila no lleva a la fila: ahí se dibuja una tarea nueva
+    if (gb && gb.classList.contains('g-banda')) { const pl = puntoLamina(e); if (pl && pl.d !== null) return; }
     if (gb) { flashRow(gb.dataset.uid); const n = $(`[data-g="nombre"][data-gt="${gb.dataset.uid}"]`); if (n) n.focus({ preventScroll: true }); return; }
     const b = e.target.closest('[data-act]');
     if (b && !b.disabled && !b.closest('#pop')) { act(b.dataset.act, b.dataset); return; }

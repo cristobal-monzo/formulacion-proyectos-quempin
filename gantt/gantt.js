@@ -348,7 +348,7 @@
   /* res: calcular(); filas: las tareas a dibujar (res.tareas o un tramo, para paginar el PDF).
      o: { ancho, escala, columnas: true (N°, duración, fechas) | false (solo N° y nombre), responsable,
           filaAlto, cabeceraAlto, todas: res.tareas para las flechas entre tramos, nombreAncho,
-          etiquetas: días y avance junto a cada barra, hoy: número de día para la línea «Hoy»,
+          etiquetas: días y avance junto a cada barra, margenFinal: días libres al final, hoy: número de día para la línea «Hoy»,
           pantalla: franjas por fila, esquinas redondeadas y ayudas (data-uid, data-tip) solo para el SVG }
      Devuelve { ancho, alto, figuras: [...] }. Las figuras con pantalla: true no van al PDF. */
   function dibujo(res, filas, o) {
@@ -376,7 +376,8 @@
     // Rango de fechas de la escala, ajustado a sus límites
     const esc = op.escala;
     // Un día de margen al final: el hito de entrega cae al término del último día y no quede en el borde
-    let d0 = res.inicio, d1 = res.termino + 2;
+    // margenFinal: días libres después del término, para dibujar tareas nuevas con el mouse (pantalla)
+    let d0 = res.inicio, d1 = res.termino + 2 + Math.max(0, Math.round(Number(op.margenFinal) || 0));
     const B = aDia(BASE);
     if (abierta) {
       // Fechas abiertas: la escala se cuenta en semanas desde el lunes de la semana 1; «meses» = bloques
@@ -583,7 +584,8 @@
     // Bordes: separación tabla / tiempo
     L(x0 - 6, 0, x0 - 6, alto, { stroke: COLOR.base, lw: 0.6 });
     L(0, H, x1, H, { stroke: COLOR.base, lw: 0.6 });
-    return { ancho: x1, alto, figuras: figs };
+    // eje: para pasar de un punto de la lámina a un día (dibujar una tarea con el mouse, gantt/app.js)
+    return { ancho: x1, alto, figuras: figs, eje: { x0, x1, d0, d1, px, H, F, filas: filas.map((t) => t.uid) } };
   }
 
   /* La lámina como SVG (pantalla). Texto en Helvetica/Arial: mide igual que en el PDF. Los colores van
