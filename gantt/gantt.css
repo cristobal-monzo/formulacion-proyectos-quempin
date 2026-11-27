@@ -23,6 +23,12 @@
 .g-rombo { flex: 0 0 auto; width: 9px; height: 9px; background: var(--text-primary); transform: rotate(45deg); margin: 0 3px; }
 .tbl-gantt tr.g-hito .ci.desc { font-weight: 700; }
 .g-es-hito { color: var(--text-muted); font-size: 12px; }
+/* Dos niveles (2026-11-27): la subtarea va con sangría bajo su tarea principal, que va en negrita y con
+   sus días y avance calculados */
+.tbl-gantt tr.g-sub .g-tarea { padding-left: 22px; }
+.tbl-gantt tr.g-sub .g-num { font-weight: 500; }
+.tbl-gantt tr.g-grupo .ci.desc { font-weight: 700; }
+.g-calc { color: var(--text-secondary); font-variant-numeric: tabular-nums; padding: 0 6px; }
 .g-vacio { padding: 18px 20px; border: 1px dashed var(--baseline); border-radius: 10px; background: var(--surface-card); max-width: 760px; }
 .g-vacio p { margin: 0 0 12px; }
 .g-lamina-cab { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin: 0 0 8px; }
@@ -58,6 +64,7 @@
 .gl-barra.gl-critica { background: var(--brand-orange); }
 .gl-barra.gl-avance { background: linear-gradient(to bottom, transparent 30%, var(--text-primary) 30% 70%, transparent 70%) no-repeat left / 60% 100%, #6e7075; }
 .gl-holgura { width: 18px; height: 6px; border-bottom: 1px dashed var(--text-muted); border-right: 1px solid var(--text-muted); }
+.gl-grupo { width: 18px; height: 7px; background: var(--text-primary); clip-path: polygon(0 0, 100% 0, 100% 100%, 80% 55%, 20% 55%, 0 100%); }
 .gl-rombo { width: 8px; height: 8px; margin: 0 3px; background: var(--text-primary); transform: rotate(45deg); }
 .gl-hoy { width: 0; height: 12px; margin: 0 6px; border-left: 2px dashed var(--brand-orange); }
 .g-pie-borrar { margin-top: 14px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; }

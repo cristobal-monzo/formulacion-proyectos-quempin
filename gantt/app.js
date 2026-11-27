@@ -29,7 +29,7 @@
   const esc = (s) => String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const plural = (n, s, p) => `${n} ${n === 1 ? s : (p || s + 's')}`;
-  const fechaG = (d) => QG.fechaCorta(d);
+  const fechaG = (d, abierta) => QG.fechaTexto(d, !!abierta);
   const fechaHora = (iso) => {
     const d = new Date(iso || '');
     return isNaN(d) ? '' : `${d.toLocaleDateString('es-CL')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -54,7 +54,9 @@
     rehacer: svg('<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>'),
     luna: svg('<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>'),
     sol: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
-    back: svg('<path d="M19 12H5M11 6l-6 6 6 6"/>')
+    back: svg('<path d="M19 12H5M11 6l-6 6 6 6"/>'),
+    sangria: svg('<path d="M4 5h16M11 12h9M11 19h9M4 9l4 3-4 3"/>'),
+    desangria: svg('<path d="M4 5h16M11 12h9M11 19h9M8 9l-4 3 4 3"/>')
   };
 
   function pintar(el, html) {
@@ -235,10 +237,12 @@
     return new Map((p ? D.partidasDe(p) : []).map((pt) => [pt.uid, pt]));
   }
   const programa = () => QG.calcular(state.carta.gantt, D.hoy());
-  const numeros = (g) => new Map(g.tareas.map((t, i) => [t.uid, i + 1]));
-  const nuevaTarea = (o) => Object.assign({ uid: D.uid(), nombre: '', partida: '', responsable: '', duracion: 1, hito: false, avance: 0, noAntesDe: '', predecesoras: [] }, o || {});
+  const numeros = (g) => QG.numeros(g.tareas);   // uid → '1' | '1.2'
+  const nuevaTarea = (o) => Object.assign({ uid: D.uid(), nombre: '', partida: '', responsable: '', duracion: 1, hito: false, avance: 0, noAntesDe: '', nivel: 1, predecesoras: [] }, o || {});
   const listaFechas = (xs) => (xs || []).map((x) => fechaG(QG.aDia(x))).join(', ');
-  const resumenCalendario = (g) => `Inicio ${g.inicio ? fechaG(QG.aDia(g.inicio)) : 'hoy'} · ${(g.calendario || 'habiles') === 'corridos' ? 'días corridos' : 'días hábiles'}${(g.noLaborables || []).length ? ` · ${plural(g.noLaborables.length, 'día no laborable', 'días no laborables')}` : ''}`;
+  const resumenCalendario = (g) => `${QG.abiertas(g) ? 'Fechas abiertas (Sem 1, Sem 2…)' : `Inicio ${g.inicio ? fechaG(QG.aDia(g.inicio)) : 'hoy'}`} · ${(g.calendario || 'habiles') === 'corridos' ? 'días corridos' : 'días hábiles'}${!QG.abiertas(g) && (g.noLaborables || []).length ? ` · ${plural(g.noLaborables.length, 'día no laborable', 'días no laborables')}` : ''}`;
+  /* «No antes de» con fechas abiertas: se escribe y se muestra como «Sem 2 · lun» */
+  const textoNad = (t) => (t.noAntesDe && QG.aDia(t.noAntesDe) !== null ? QG.fechaTexto(QG.aDia(t.noAntesDe), true) : '');
 
   // ---- Guardar, deshacer ----------------------------------------------------------------------
   let saveTimer = null;
@@ -395,8 +399,8 @@
         <td data-label="Carta"><b>${esc(titulo(c))}</b></td>
         <td data-label="Proyecto">${pr ? `<span class="code-badge">${esc(identProyecto(pr))}</span> ${esc(pr.cliente || '')}` : '<span class="muted">Carta suelta</span>'}</td>
         <td data-label="Tareas" class="num">${c.gantt.tareas.length}</td>
-        <td data-label="Inicio">${s ? esc(fechaG(s.r.inicio)) : '—'}</td>
-        <td data-label="Término">${s ? esc(fechaG(s.r.termino)) : '—'}</td>
+        <td data-label="Inicio">${s ? esc(fechaG(s.r.inicio, s.r.abiertas)) : '—'}</td>
+        <td data-label="Término">${s ? esc(fechaG(s.r.termino, s.r.abiertas)) : '—'}</td>
         <td data-label="Plazo" class="num">${s ? `${s.r.plazoLaborable} ${s.r.calendario.habiles ? 'd háb.' : 'd'}` : '—'}</td>
         <td data-label="Avance" class="num">${s ? `${s.avance} %` : '—'}</td>
         <td data-label="Modificada" class="small">${esc(fechaHora(c.modificado))}${c.modificadoPor ? ` · ${esc(c.modificadoPor)}` : ''}</td>
@@ -471,6 +475,8 @@
     document.title = `${titulo(c)} — Carta Gantt QUEMPIN`;
     const ayuda = `<p><b>Crear desde las partidas</b> agrega una tarea por partida del proyecto del Formulador, una tras otra, con la duración que sugiere su mano de obra (días por unidad × cantidad, con una cuadrilla), más un hito de inicio y uno de entrega. Todo se puede cambiar.</p>
       <p><b>Predecesoras</b>: el N° de las tareas que van antes, separados por coma. <b>2</b> = empieza cuando termina la 2; <b>2CC</b> = empieza cuando empieza la 2; <b>2FF</b> = termina cuando termina la 2. <b>+n</b> o <b>−n</b> suma o resta días: <b>2+3</b> empieza tres días después de que termina la 2.</p>
+      <p><b>Subtareas</b>: con <b>+ Subtarea</b> o el menú ⋯ de una tarea (<b>Agregar subtarea</b>, <b>Pasar a subtarea</b>; también Alt+Shift+→ y Alt+Shift+←) una tarea queda dentro de la de arriba: 1 Mantenimiento quemador, 1.1 Desmontar quemador, 1.2 Limpieza… La tarea principal resume a las suyas: sus días, fechas y avance salen de ellas. En predecesoras se escribe <b>1.2</b>; escribir <b>1</b> espera a que terminen todas las subtareas de la 1.</p>
+      <p><b>Fechas abiertas</b> (en «Carta y calendario»): sin fecha fija, el programa se muestra en semanas desde el inicio: <b>Sem 1 · lun</b>, Sem 2… En «No antes de» se escribe S2, S3 mié o día 8.</p>
       <p><b>No antes de</b> fija la fecha más temprana de una tarea. La <b>ruta crítica</b>, en naranja, son las tareas sin holgura: si una se atrasa, se atrasa el término del proyecto.</p>
       <p>Los días son <b>hábiles</b> (lunes a viernes, sin los días no laborables que indiques) o <b>corridos</b>, según el calendario. Ctrl+Z deshace y Ctrl+Y rehace.</p>`;
     const opcCal = [{ v: 'habiles', l: 'Días hábiles', tip: 'Lunes a viernes, sin los días no laborables' }, { v: 'corridos', l: 'Días corridos', tip: 'Todos los días cuentan' }]
@@ -479,6 +485,9 @@
     const opcEscala = [['auto', 'Auto', 'Según el plazo'], ['dias', 'Días'], ['semanas', 'Semanas'], ['meses', 'Meses']]
       .map(([v, l, t]) => ({ v, l, tip: t, checked: escala === v }));
     const enlaceF = pr ? `../#/p/${encodeURIComponent(pr.uid)}/ficha` : '';
+    const ab = QG.abiertas(g);
+    const opcFechas = [{ v: '', l: 'Con fecha', tip: 'Cada tarea con su fecha: 04-12-2026' }, { v: 'abiertas', l: 'Abiertas', tip: 'Sin fecha fija: Semana 1, Semana 2… desde el inicio' }]
+      .map((o) => Object.assign(o, { checked: (ab ? 'abiertas' : '') === o.v }));
     const cuerpoCfg = `<div class="fila-campos">
         <div class="campo"><label for="g-nombre">Nombre de la carta ${pr ? '<span class="opc">(opcional)</span>' : ''}</label><input class="input" id="g-nombre" data-c="nombre" value="${esc(c.nombre)}" placeholder="${esc(pr ? pr.titulo || 'Título del proyecto' : 'Ej.: Mantención planta Quintero')}" autocomplete="off">
           <span class="hint">${pr ? 'Sin nombre, la carta lleva el título del proyecto.' : 'Una carta suelta se reconoce por su nombre.'}</span></div>
@@ -488,23 +497,31 @@
           <span class="hint">${pr && !pf ? 'El proyecto no está en este navegador ni en la carpeta del equipo: no se pueden crear tareas desde sus partidas.' : 'Las tareas creadas desde las partidas llevan su código.'}</span></div>
       </div>
       <div class="fila-campos">
-        <div class="campo"><label for="g-inicio">Fecha de inicio</label><input class="input" type="date" id="g-inicio" data-g="inicio" value="${esc(g.inicio || '')}">
-          <span class="hint">${g.inicio ? 'El primer día de trabajo.' : `Sin fecha, el programa parte hoy (${esc(fechaG(QG.aDia(D.hoy())))}).`}</span></div>
+        <div class="campo"><span class="lbl">Fechas</span>${seg('g-fechas', opcFechas, 'data-g="fechas"', 'Fechas')}
+          <span class="hint">${ab ? 'Sin fecha fija: el programa se cuenta en semanas desde el inicio (Sem 1 · lun).' : 'Abiertas: Semana 1, Semana 2… en vez de fechas.'}</span></div>
+        ${ab ? '' : `<div class="campo"><label for="g-inicio">Fecha de inicio</label><input class="input" type="date" id="g-inicio" data-g="inicio" value="${esc(g.inicio || '')}">
+          <span class="hint">${g.inicio ? 'El primer día de trabajo.' : `Sin fecha, el programa parte hoy (${esc(fechaG(QG.aDia(D.hoy())))}).`}</span></div>`}
         <div class="campo"><span class="lbl">Calendario</span>${seg('g-cal', opcCal, 'data-g="calendario"', 'Calendario')}</div>
       </div>
-      <div class="campo"><label for="g-nolab">Días no laborables <span class="opc">(opcional)</span></label><input class="input" id="g-nolab" data-g="noLaborables" value="${esc(listaFechas(g.noLaborables))}" placeholder="Ej.: 18-09-2026, 19-09-2026" autocomplete="off">
-        <span class="hint">Feriados o días sin faena, separados por coma. Solo cuentan con el calendario de días hábiles.</span></div>`;
+      ${ab ? '' : `<div class="campo"><label for="g-nolab">Días no laborables <span class="opc">(opcional)</span></label><input class="input" id="g-nolab" data-g="noLaborables" value="${esc(listaFechas(g.noLaborables))}" placeholder="Ej.: 18-09-2026, 19-09-2026" autocomplete="off">
+        <span class="hint">Feriados o días sin faena, separados por coma. Solo cuentan con el calendario de días hábiles.</span></div>`}`;
+    const est = QG.estructura(g.tareas);
     const rows = g.tareas.map((t, i) => {
-      const n = i + 1;
+      const n = est[i].num;
+      const sub = est[i].nivel === 2;
+      const grupo = est[i].hijos.length > 0;
+      const hito = t.hito && !grupo;
       const pt = t.partida ? cods.get(t.partida) : null;
-      return `<tr data-row="${t.uid}" class="${t.hito ? 'g-hito' : ''}">
+      return `<tr data-row="${t.uid}" class="${hito ? 'g-hito' : ''}${sub ? ' g-sub' : ''}${grupo ? ' g-grupo' : ''}">
         <td class="code"><span class="g-num">${n}</span></td>
-        <td data-label="Tarea"><div class="g-tarea">${t.hito ? '<span class="g-rombo" aria-hidden="true"></span>' : ''}<input class="ci desc" data-g="nombre" data-gt="${t.uid}" value="${esc(t.nombre || '')}" aria-label="Nombre de la tarea ${n}" placeholder="${t.hito ? 'Ej.: Entrega de la obra' : 'Ej.: Montaje de la caldera'}">${pt ? `<span class="pcode" data-tip="<b>Desde la partida ${esc(pt.code)}</b>${esc(pt.descripcion || '')}">${esc(pt.code)}</span>` : ''}</div></td>
+        <td data-label="Tarea"><div class="g-tarea">${hito ? '<span class="g-rombo" aria-hidden="true"></span>' : ''}<input class="ci desc" data-g="nombre" data-gt="${t.uid}" value="${esc(t.nombre || '')}" aria-label="Nombre de la tarea ${n}" placeholder="${hito ? 'Ej.: Entrega de la obra' : sub ? 'Ej.: Desmontar quemador' : 'Ej.: Montaje de la caldera'}">${pt ? `<span class="pcode" data-tip="<b>Desde la partida ${esc(pt.code)}</b>${esc(pt.descripcion || '')}">${esc(pt.code)}</span>` : ''}</div></td>
         <td data-label="Responsable" class="g-opc"><input class="ci" data-g="responsable" data-gt="${t.uid}" value="${esc(t.responsable || '')}" aria-label="Responsable de la tarea ${n}"></td>
-        <td data-label="Días" class="num tercio">${t.hito ? '<span class="g-es-hito">hito</span>' : `<input class="ci num w-xs" type="number" min="1" step="1" inputmode="numeric" data-g="duracion" data-gt="${t.uid}" value="${esc(t.duracion)}" aria-label="Duración de la tarea ${n}, en días">`}</td>
+        <td data-label="Días" class="num tercio">${grupo ? `<span class="g-calc" data-gc="dur:${t.uid}" data-tip="<b>Tarea principal</b>Sus días salen de sus subtareas"></span>` : hito ? '<span class="g-es-hito">hito</span>' : `<input class="ci num w-xs" type="number" min="1" step="1" inputmode="numeric" data-g="duracion" data-gt="${t.uid}" value="${esc(t.duracion)}" aria-label="Duración de la tarea ${n}, en días">`}</td>
         <td data-label="Predecesoras" class="tercio"><input class="ci w-sm" data-g="predecesoras" data-gt="${t.uid}" value="${esc(QG.textoPredecesoras(t, nums))}" placeholder="—" autocomplete="off" aria-label="Predecesoras de la tarea ${n}" data-tip="<b>Predecesoras</b>N° de las tareas que van antes: 2, 3CC, 4+2"></td>
-        <td data-label="No antes de" class="g-opc tercio"><input class="ci" type="date" data-g="noAntesDe" data-gt="${t.uid}" value="${esc(t.noAntesDe || '')}" aria-label="Fecha más temprana de la tarea ${n}"></td>
-        <td data-label="Avance %" class="num g-opc tercio">${t.hito ? '' : `<input class="ci num w-xs" type="number" min="0" max="100" step="5" inputmode="numeric" data-g="avance" data-gt="${t.uid}" value="${esc(t.avance || 0)}" aria-label="Avance de la tarea ${n}, en porcentaje">`}</td>
+        <td data-label="No antes de" class="g-opc tercio">${ab
+          ? `<input class="ci" data-g="noAntesDe" data-gt="${t.uid}" value="${esc(textoNad(t))}" placeholder="Ej.: S2" autocomplete="off" aria-label="Semana más temprana de la tarea ${n}" data-tip="<b>No antes de</b>S2 · S3 mié · día 8">`
+          : `<input class="ci" type="date" data-g="noAntesDe" data-gt="${t.uid}" value="${esc(t.noAntesDe || '')}" aria-label="Fecha más temprana de la tarea ${n}">`}</td>
+        <td data-label="Avance %" class="num g-opc tercio">${grupo ? `<span class="g-calc" data-gc="av:${t.uid}" data-tip="<b>Tarea principal</b>Su avance sale de sus subtareas, ponderado por sus días"></span>` : hito ? '' : `<input class="ci num w-xs" type="number" min="0" max="100" step="5" inputmode="numeric" data-g="avance" data-gt="${t.uid}" value="${esc(t.avance || 0)}" aria-label="Avance de la tarea ${n}, en porcentaje">`}</td>
         <td data-label="Inicio" class="calc tercio" data-gc="ini:${t.uid}"></td>
         <td data-label="Término" class="calc tercio" data-gc="fin:${t.uid}"></td>
         <td class="cell-actions"><button type="button" class="icon-btn" data-menu="tarea" data-uid="${t.uid}" aria-haspopup="menu" aria-expanded="false" aria-label="Acciones de la tarea ${n}" title="Acciones de la tarea ${n}">${ICON.more}</button></td>
@@ -543,7 +560,7 @@
       <div class="g-leyenda small" id="g-leyenda">
         <span><i class="gl-barra"></i>Tarea</span><span><i class="gl-barra gl-critica"></i>Ruta crítica</span>
         <span><i class="gl-barra gl-avance"></i>Avance</span><span><i class="gl-holgura"></i>Holgura</span>
-        <span><i class="gl-rombo"></i>Hito</span><span><i class="gl-hoy"></i>Hoy</span>
+        <span><i class="gl-grupo"></i>Tarea principal</span><span><i class="gl-rombo"></i>Hito</span><span><i class="gl-hoy"></i>Hoy</span>
         <span class="muted gl-nota">Pasa el mouse por una barra para ver el detalle; con un clic vas a su fila.</span>
       </div>
       <div class="tbl-toolbar g-toolbar">
@@ -551,6 +568,7 @@
         <div class="right">
           ${sinTarea ? `<button type="button" class="btn btn-sm" data-act="g-partidas" data-tip="<b>Desde las partidas</b>Agrega una tarea por cada partida que todavía no tiene la suya">${ICON.layers}Desde las partidas (${sinTarea})</button>` : ''}
           <button type="button" class="btn btn-sm" data-act="g-hito">${ICON.plus}Hito</button>
+          <button type="button" class="btn btn-sm" data-act="g-subtarea" data-tip="<b>Subtarea</b>Dentro de la última tarea principal: 1.1, 1.2…<div class=&quot;tt-hint&quot;>Para otra tarea: su menú ⋯</div>">${ICON.sangria}Subtarea</button>
           <button type="button" class="btn btn-sm" data-act="g-tarea">${ICON.plus}Tarea</button>
         </div>
       </div>
@@ -561,7 +579,7 @@
           <tbody>${rows}</tbody>
         </table>
       </div>
-      <p class="small muted g-pie-borrar"><span>Enter en el nombre baja a la tarea siguiente; en la última, agrega una nueva.</span><button type="button" class="link-btn" data-act="g-borrar">Borrar todas las tareas</button></p>` : vacio}
+      <p class="small muted g-pie-borrar"><span>Enter en el nombre baja a la tarea siguiente; en la última, agrega una nueva. Alt+Shift+→ la pasa a subtarea; Alt+Shift+← la devuelve.</span><button type="button" class="link-btn" data-act="g-borrar">Borrar todas las tareas</button></p>` : vacio}
       ${state.guardada ? `<p class="small muted g-pie-carta">Guardada el ${esc(fechaHora(c.modificado))}${c.modificadoPor ? ` por ${esc(c.modificadoPor)}` : ''}.</p>` : ''}
     </div>`;
     pintarCarpeta();
@@ -578,8 +596,12 @@
     const nums = numeros(g);
     const porUid = new Map(res.tareas.map((t) => [t.uid, t]));
     res.tareas.forEach((t) => {
-      texto($(`[data-gc="ini:${t.uid}"]`, app), fechaG(t.dIni));
-      texto($(`[data-gc="fin:${t.uid}"]`, app), fechaG(t.dFin));
+      texto($(`[data-gc="ini:${t.uid}"]`, app), fechaG(t.dIni, res.abiertas));
+      texto($(`[data-gc="fin:${t.uid}"]`, app), fechaG(t.dFin, res.abiertas));
+      if (t.grupo) {
+        texto($(`[data-gc="dur:${t.uid}"]`, app), String(t.dur));
+        texto($(`[data-gc="av:${t.uid}"]`, app), `${t.avance} %`);
+      }
       const tr = $(`tr[data-row="${t.uid}"]`, app);
       if (tr) tr.classList.toggle('g-critica', t.critica);
       const inp = $(`[data-g="predecesoras"][data-gt="${t.uid}"]`, app);
@@ -594,15 +616,16 @@
     texto($('#res-g-cfg'), resumenCalendario(g));
     texto($('#g-titulo'), titulo(c));
     const tipoDias = res.calendario.habiles ? 'días hábiles' : 'días corridos';
-    const conDur = res.tareas.filter((t) => !t.hito);
+    const conDur = res.tareas.filter((t) => !t.hito && !t.grupo);
+    const sinGrupos = res.tareas.filter((t) => !t.grupo).length;
     const durTotal = conDur.reduce((a, t) => a + t.dur, 0);
     const avance = D.avanceDe(res);
     const crit = res.criticas;
     pintar($('#g-resumen'), res.tareas.length ? [
-      kpiTop('Inicio', esc(fechaG(res.inicio)), g.inicio ? 'Primer día de trabajo' : 'Sin fecha fija: parte hoy'),
-      kpiTop('Término', esc(fechaG(res.termino)), 'Entrega de la obra', 'accent'),
+      kpiTop('Inicio', esc(fechaG(res.inicio, res.abiertas)), res.abiertas ? 'Fechas abiertas' : g.inicio ? 'Primer día de trabajo' : 'Sin fecha fija: parte hoy'),
+      kpiTop('Término', esc(fechaG(res.termino, res.abiertas)), 'Entrega de la obra', 'accent'),
       kpiTop('Plazo', `${res.plazoLaborable} <span class="unit">${tipoDias}</span>`, res.calendario.habiles ? `${res.plazoCorrido} días corridos` : 'Todos los días cuentan'),
-      kpiTop('Ruta crítica', `${crit.length} <span class="unit">de ${res.tareas.length}</span>`, crit.length ? `${crit.length === 1 ? 'Tarea' : 'Tareas'} ${crit.join(', ')}` : '—', '', 'Las tareas sin holgura: si una se atrasa, se atrasa el término del proyecto.'),
+      kpiTop('Ruta crítica', `${crit.length} <span class="unit">de ${sinGrupos}</span>`, crit.length ? `${crit.length === 1 ? 'Tarea' : 'Tareas'} ${crit.join(', ')}` : '—', '', 'Las tareas sin holgura: si una se atrasa, se atrasa el término del proyecto.'),
       kpiTop('Avance', `${avance} <span class="unit">%</span>`, durTotal ? 'Ponderado por la duración' : 'Solo hitos', avance >= 100 ? 'sem-ok' : '')
     ].join('') : '');
     pintar($('#g-errores'), res.errores.length ? `<div class="nota" role="alert"><span>${res.errores.map(esc).join('<br>')}</span></div>` : '');
@@ -615,8 +638,9 @@
     const ancho = Math.max(640, Math.floor(cont.clientWidth) - 2);
     const hoy = QG.aDia(D.hoy());
     const ley = (cls, ver) => { const i = $(`#g-leyenda .${cls}`); if (i) i.parentElement.hidden = !ver; };
-    ley('gl-hoy', hoy >= res.inicio && hoy <= res.termino + 1);
-    ley('gl-holgura', res.tareas.some((t) => !t.hito && !t.critica && t.holgura > 0));
+    ley('gl-hoy', !res.abiertas && hoy >= res.inicio && hoy <= res.termino + 1);
+    ley('gl-holgura', conDur.some((t) => !t.critica && t.holgura > 0));
+    ley('gl-grupo', res.tareas.some((t) => t.grupo));
     ley('gl-avance', conDur.some((t) => Number(t.avance) > 0));
     ley('gl-rombo', res.tareas.some((t) => t.hito));
     pintar(cont, QG.svg(QG.dibujo(res, res.tareas, {
@@ -675,6 +699,14 @@
         g.noLaborables = nuevas;
         return true;
       }
+      if (k === 'fechas') {
+        if (e.type !== 'change') return false;
+        const modo = el.value === 'abiertas' ? 'abiertas' : '';
+        if ((g.fechas || '') === modo) return false;
+        antes();
+        QG.cambiarFechas(g, modo, D.hoy());
+        return 'render';
+      }
       const v = k === 'calendario' ? (el.value === 'corridos' ? 'corridos' : 'habiles') : el.value || '';
       if (k === 'escala' && !['auto', 'dias', 'semanas', 'meses'].includes(v)) return false;
       if (!['inicio', 'calendario', 'escala'].includes(k) || g[k] === v) return false;
@@ -706,6 +738,17 @@
       tarea[k] = v;
       return true;
     }
+    if (k === 'noAntesDe' && QG.abiertas(g)) {
+      if (e.type !== 'change') return false;
+      const txt = el.value.trim();
+      const v = txt ? QG.leerDiaAbierto(txt) : '';
+      if (v === null) { toast(`«${txt}» no se entiende: escribe la semana o el día, por ejemplo S2, S3 mié o día 8.`, true); el.value = textoNad(tarea); return false; }
+      el.value = v ? QG.fechaTexto(QG.aDia(v), true) : '';
+      if ((tarea.noAntesDe || '') === v) return false;
+      antes();
+      tarea.noAntesDe = v;
+      return true;
+    }
     if (!['nombre', 'responsable', 'noAntesDe'].includes(k) || tarea[k] === el.value) return false;
     antes(grupo);
     tarea[k] = el.value;
@@ -717,7 +760,9 @@
     if (!state.carta || !(el.dataset && (el.dataset.g || el.dataset.c))) return;
     if (el.type === 'radio' && e.type === 'input') return;   // los radios se procesan en 'change'
     if (e.type === 'change') state.hist.grupo = null;       // lo que se escriba después es otro paso de Deshacer
-    if (!editar(el, e)) return;
+    const r = editar(el, e);
+    if (!r) return;
+    if (r === 'render') { renderCarta(); guardarPronto(); return; }
     pintarCalculo();
     pintarHist();
     guardarPronto();
@@ -760,44 +805,132 @@
     guardarPronto();
     toast(`${plural(agregadas.length, 'tarea')} desde las partidas, una tras otra, con la duración que sugiere su mano de obra. Ajusta lo que haga falta.`);
   }
-  function agregarTarea(hito) {
-    const g = state.carta.gantt;
+  /* Una tarea nueva. nivel 2 = subtarea. padreUid: la tarea principal donde va (al final de sus subtareas);
+     sin él, va al final de la carta (una subtarea, dentro de la última tarea principal). Va después de la
+     anterior de su mismo nivel; la primera subtarea parte con su tarea principal. */
+  function agregarTarea(hito, nivel, padreUid) {
+    const ts = state.carta.gantt.tareas;
+    const est = QG.estructura(ts);
+    const u = ts.length - 1;
+    let pos = ts.length, previa = null, nv = nivel === 2 && ts.length ? 2 : 1;
+    if (padreUid) {
+      const p = ts.findIndex((x) => x.uid === padreUid);
+      if (p < 0 || est[p].nivel !== 1) return;
+      const hs = est[p].hijos;
+      pos = p + 1 + hs.length;
+      previa = hs.length ? ts[hs[hs.length - 1]] : null;
+      nv = 2;
+    } else if (nv === 2) {
+      const cab = est[u].nivel === 2 ? est[u].padre : u;
+      if (ts[cab].hito && !est[cab].hijos.length) { toast('La última tarea es un hito: para agregar una subtarea a otra tarea, usa su menú ⋯ → Agregar subtarea.', true); return; }
+      previa = est[u].nivel === 2 ? ts[u] : null;
+    } else if (ts.length) {
+      previa = est[u].nivel === 2 ? ts[est[u].padre] : ts[u];
+    }
     antes();
-    const ultima = g.tareas[g.tareas.length - 1];
-    const t = nuevaTarea({ hito: !!hito, predecesoras: ultima ? [{ uid: ultima.uid, tipo: 'FC', desfase: 0 }] : [] });
-    g.tareas.push(t);
+    const t = nuevaTarea({ hito: !!hito, nivel: nv, predecesoras: previa ? [{ uid: previa.uid, tipo: 'FC', desfase: 0 }] : [] });
+    ts.splice(pos, 0, t);
     renderCarta();
     const n = $(`[data-g="nombre"][data-gt="${t.uid}"]`);
     if (n) n.focus();
     flashRow(t.uid);
     guardarPronto();
   }
-  function accionTarea(act, uid) {
+  /* El bloque de una fila: una tarea principal con sus subtareas, o la fila sola. [desde, hasta) */
+  function bloque(ts, i) {
+    const est = QG.estructura(ts);
+    return est[i].nivel === 2 ? [i, i + 1] : [i, i + 1 + est[i].hijos.length];
+  }
+  /* Adónde va una fila con Subir (-1) o Bajar (+1): una subtarea, entre las de su tarea principal; una
+     tarea, con sus subtareas, antes o después de la tarea vecina (con las suyas). Índice destino o -1. */
+  function destino(ts, i, dir) {
+    const est = QG.estructura(ts);
+    if (!est[i]) return -1;
+    if (est[i].nivel === 2) {
+      const j = i + dir;
+      return est[j] && est[j].nivel === 2 && est[j].padre === est[i].padre ? j : -1;
+    }
+    if (dir < 0) return i === 0 ? -1 : est[i - 1].nivel === 2 ? est[i - 1].padre : i - 1;
+    const fin = i + 1 + est[i].hijos.length;
+    return fin < ts.length ? fin : -1;
+  }
+  /* Qué cambio de nivel admite la fila: 'sub' (pasar a subtarea), 'principal' (volver a tarea) o '' */
+  function nivelPosible(ts, i) {
+    const est = QG.estructura(ts);
+    if (!est[i]) return '';
+    if (est[i].nivel === 2) return 'principal';
+    return i > 0 && !est[i].hijos.length ? 'sub' : '';
+  }
+  /* Una subtarea no depende de su tarea principal ni al revés: ya va dentro de ella */
+  function limpiarParentesco(ts) {
+    const est = QG.estructura(ts);
+    ts.forEach((x, i) => {
+      const e = est[i];
+      const rel = new Set(e.hijos.map((h) => ts[h].uid).concat(e.padre >= 0 ? [ts[e.padre].uid] : []));
+      if (rel.size) x.predecesoras = (x.predecesoras || []).filter((d) => !rel.has(d.uid));
+    });
+    if (ts[0]) ts[0].nivel = 1;
+  }
+  function accionTarea(act, uid, foco) {
     const g = state.carta.gantt;
-    const i = g.tareas.findIndex((x) => x.uid === uid);
+    const ts = g.tareas;
+    const i = ts.findIndex((x) => x.uid === uid);
     if (i < 0) return;
-    const t = g.tareas[i];
-    let foco = null;
-    antes();
+    const t = ts[i];
+    const est = QG.estructura(ts);
+    const num = est[i].num;
+    let nuevoFoco = null;
+    let aviso = '';
     if (act === 'mover-arriba' || act === 'mover-abajo') {
-      const j = i + (act === 'mover-arriba' ? -1 : 1);
-      if (j < 0 || j >= g.tareas.length) return;
-      g.tareas.splice(j, 0, g.tareas.splice(i, 1)[0]);
+      const dir = act === 'mover-arriba' ? -1 : 1;
+      const j = destino(ts, i, dir);
+      if (j < 0) return;
+      antes();
+      if (est[i].nivel === 2) ts.splice(j, 0, ts.splice(i, 1)[0]);
+      else if (dir < 0) { const [a, b] = bloque(ts, i); ts.splice(j, 0, ...ts.splice(a, b - a)); }
+      else { const [a, b] = bloque(ts, j); ts.splice(i, 0, ...ts.splice(a, b - a)); }
     } else if (act === 'duplicar') {
-      const copia = nuevaTarea(Object.assign(JSON.parse(JSON.stringify(t)), { uid: D.uid(), nombre: `${t.nombre || 'Tarea'} (copia)`, partida: '' }));
-      g.tareas.splice(i + 1, 0, copia);
-      foco = copia.uid;
+      antes();
+      const [a, b] = bloque(ts, i);
+      const mapa = new Map();
+      const copias = ts.slice(a, b).map((x) => { const c = JSON.parse(JSON.stringify(x)); const nu = D.uid(); mapa.set(x.uid, nu); return Object.assign(c, { uid: nu, partida: '' }); });
+      copias[0].nombre = `${t.nombre || 'Tarea'} (copia)`;
+      copias.forEach((c) => { c.predecesoras = (c.predecesoras || []).map((d) => (mapa.has(d.uid) ? Object.assign({}, d, { uid: mapa.get(d.uid) }) : d)); });
+      ts.splice(b, 0, ...copias.map((c) => nuevaTarea(c)));
+      nuevoFoco = copias[0].uid;
     } else if (act === 'tipo') {
+      if (est[i].hijos.length) return;
+      antes();
       t.hito = !t.hito;
       if (!t.hito && !(t.duracion >= 1)) t.duracion = 1;
+    } else if (act === 'a-subtarea' || act === 'a-principal') {
+      const puede = nivelPosible(ts, i);
+      if ((act === 'a-subtarea') !== (puede === 'sub') || !puede) {
+        if (act === 'a-subtarea') toast(i === 0 ? 'La primera tarea no puede ser subtarea: no hay una tarea arriba.' : `La ${num} ya tiene subtareas: hay solo dos niveles.`, true);
+        return;
+      }
+      antes();
+      const quedan = act === 'a-principal' ? est[est[i].padre].hijos.filter((h) => h > i).length : 0;
+      t.nivel = act === 'a-subtarea' ? 2 : 1;
+      limpiarParentesco(ts);
+      if (quedan) aviso = `Las ${quedan === 1 ? 'subtarea que venía' : `${quedan} subtareas que venían`} después ${quedan === 1 ? 'queda' : 'quedan'} dentro de ella.`;
+    } else if (act === 'subtarea') {
+      agregarTarea(false, 2, uid);
+      return;
     } else {
-      g.tareas.splice(i, 1);
-      g.tareas.forEach((x) => { x.predecesoras = (x.predecesoras || []).filter((d) => d.uid !== t.uid); });
-      toast(`Tarea ${i + 1} eliminada · Ctrl+Z la recupera`);
+      antes();
+      const [a, b] = bloque(ts, i);
+      const fuera = new Set(ts.slice(a, b).map((x) => x.uid));
+      ts.splice(a, b - a);
+      ts.forEach((x) => { x.predecesoras = (x.predecesoras || []).filter((d) => !fuera.has(d.uid)); });
+      if (ts[0]) ts[0].nivel = 1;
+      toast(b - a > 1 ? `Tarea ${num} y sus ${b - a - 1} subtareas eliminadas · Ctrl+Z las recupera` : `Tarea ${num} eliminada · Ctrl+Z la recupera`);
     }
     renderCarta();
-    if (foco) { const n = $(`[data-g="nombre"][data-gt="${foco}"]`); if (n) n.focus(); }
-    if (act !== 'quitar') flashRow(foco || t.uid);
+    const f = $(`[data-g="${foco || 'nombre'}"][data-gt="${nuevoFoco || (foco ? uid : '')}"]`);
+    if (f) f.focus();
+    if (act !== 'quitar') flashRow(nuevoFoco || t.uid);
+    if (aviso) toast(aviso);
     guardarPronto();
   }
   async function vincular() {
@@ -912,16 +1045,26 @@
     const g = state.carta.gantt;
     const uid = btn.dataset.uid;
     const i = g.tareas.findIndex((x) => x.uid === uid);
-    const t = g.tareas[i] || {};
+    if (i < 0) return;
+    const t = g.tareas[i];
+    const est = QG.estructura(g.tareas);
+    const e = est[i];
+    const grupo = e.hijos.length > 0;
+    const nv = nivelPosible(g.tareas, i);
+    const arriba = i > 0 ? est[i - 1].nivel === 2 ? est[est[i - 1].padre].num : est[i - 1].num : '';
     openPop(btn, [
-      { icon: ICON.up, title: 'Subir', disabled: i <= 0, run: () => accionTarea('mover-arriba', uid) },
-      { icon: ICON.down, title: 'Bajar', disabled: i >= g.tareas.length - 1, run: () => accionTarea('mover-abajo', uid) },
+      { icon: ICON.up, title: 'Subir', desc: grupo ? 'Con sus subtareas' : '', disabled: destino(g.tareas, i, -1) < 0, run: () => accionTarea('mover-arriba', uid) },
+      { icon: ICON.down, title: 'Bajar', desc: grupo ? 'Con sus subtareas' : '', disabled: destino(g.tareas, i, 1) < 0, run: () => accionTarea('mover-abajo', uid) },
       { sep: true },
-      { icon: ICON.copy, title: 'Duplicar', desc: 'Copia justo debajo, con las mismas predecesoras', run: () => accionTarea('duplicar', uid) },
-      { icon: ICON.gantt, title: t.hito ? 'Convertir en tarea' : 'Convertir en hito', desc: t.hito ? 'Con duración de 1 día' : 'Un momento clave, sin duración (inicio, entrega…)', run: () => accionTarea('tipo', uid) },
+      e.nivel === 1 ? { icon: ICON.plus, title: 'Agregar subtarea', desc: `La ${e.num}.${e.hijos.length + 1}, dentro de esta tarea`, run: () => accionTarea('subtarea', uid) } : null,
+      nv === 'sub' ? { icon: ICON.sangria, title: 'Pasar a subtarea', desc: `Queda dentro de la ${arriba} · Alt+Shift+→`, run: () => accionTarea('a-subtarea', uid) } : null,
+      nv === 'principal' ? { icon: ICON.desangria, title: 'Pasar a tarea principal', desc: 'Sale de su tarea principal · Alt+Shift+←', run: () => accionTarea('a-principal', uid) } : null,
       { sep: true },
-      { icon: ICON.trash, title: 'Eliminar', desc: 'Las que dependen de ella pierden esa predecesora', danger: true, run: () => accionTarea('quitar', uid) }
-    ]);
+      { icon: ICON.copy, title: 'Duplicar', desc: grupo ? 'Copia justo debajo, con sus subtareas' : 'Copia justo debajo, con las mismas predecesoras', run: () => accionTarea('duplicar', uid) },
+      grupo ? null : { icon: ICON.gantt, title: t.hito ? 'Convertir en tarea' : 'Convertir en hito', desc: t.hito ? 'Con duración de 1 día' : 'Un momento clave, sin duración (inicio, entrega…)', run: () => accionTarea('tipo', uid) },
+      { sep: true },
+      { icon: ICON.trash, title: 'Eliminar', desc: grupo ? `Con sus ${e.hijos.length} subtareas. Las que dependen de ellas pierden esa predecesora` : 'Las que dependen de ella pierden esa predecesora', danger: true, run: () => accionTarea('quitar', uid) }
+    ].filter(Boolean));
   }
   async function act(a, d) {
     switch (a) {
@@ -938,6 +1081,7 @@
       case 'g-partidas': desdePartidas(); break;
       case 'g-tarea': agregarTarea(false); break;
       case 'g-hito': agregarTarea(true); break;
+      case 'g-subtarea': agregarTarea(false, 2); break;
       case 'g-pdf': await pdf(); break;
       case 'g-excel': await excel(); break;
       case 'g-borrar': {
@@ -982,7 +1126,13 @@
       el.dispatchEvent(new Event('change', { bubbles: true }));
       const sig = el.closest('tr').nextElementSibling;
       const n = sig && $('[data-g="nombre"]', sig);
-      if (n) { n.focus(); n.select(); } else agregarTarea(false);
+      if (n) { n.focus(); n.select(); } else agregarTarea(false, el.closest('tr').classList.contains('g-sub') ? 2 : 1);
+    }
+    // Alt+Shift+→ pasa la tarea a subtarea de la de arriba; Alt+Shift+← la devuelve (como en MS Project)
+    if (e.altKey && e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && state.carta && el.dataset && el.dataset.gt) {
+      e.preventDefault();
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      accionTarea(e.key === 'ArrowRight' ? 'a-subtarea' : 'a-principal', el.dataset.gt, el.dataset.g);
     }
   });
 

@@ -52,7 +52,7 @@
   }
 
   // ---- Modelo ---------------------------------------------------------------------------------
-  const GANTT_VACIO = () => ({ inicio: '', calendario: 'habiles', escala: 'auto', noLaborables: [], tareas: [] });
+  const GANTT_VACIO = () => ({ inicio: '', calendario: 'habiles', escala: 'auto', fechas: '', noLaborables: [], tareas: [] });
   /* El mismo saneamiento que hacía js/store.js con p.gantt */
   function normalizarGantt(g) {
     g = g && typeof g === 'object' ? g : {};
@@ -60,10 +60,11 @@
       inicio: typeof g.inicio === 'string' ? g.inicio : '',
       calendario: g.calendario === 'corridos' ? 'corridos' : 'habiles',
       escala: ['dias', 'semanas', 'meses'].includes(g.escala) ? g.escala : 'auto',
+      fechas: g.fechas === 'abiertas' ? 'abiertas' : '',
       noLaborables: Array.isArray(g.noLaborables) ? g.noLaborables.filter((x) => typeof x === 'string') : [],
       tareas: (Array.isArray(g.tareas) ? g.tareas : []).filter((t) => t && typeof t === 'object').map((t) => Object.assign(
         { nombre: '', partida: '', responsable: '', duracion: 1, hito: false, avance: 0, noAntesDe: '' }, t,
-        { uid: t.uid || uid(), predecesoras: Array.isArray(t.predecesoras) ? t.predecesoras.filter((d) => d && d.uid) : [] }))
+        { uid: t.uid || uid(), nivel: Number(t.nivel) === 2 ? 2 : 1, predecesoras: Array.isArray(t.predecesoras) ? t.predecesoras.filter((d) => d && d.uid) : [] }))
     };
   }
   /* Lo que la carta recuerda del proyecto del Formulador (para mostrarlo aunque el proyecto no esté aquí) */
@@ -266,12 +267,16 @@
     if (!QG || !c.gantt.tareas.length) return { tareas: c.gantt.tareas.length };
     try {
       const r = QG.calcular(c.gantt, hoy());
+      // Con fechas abiertas no hay fechas reales: va «Sem 1 · lun» y nada en inicio/termino (el Portal
+      // muestra el término solo si viene)
+      if (r.abiertas) return { tareas: r.tareas.length, fechasAbiertas: true, inicioTexto: QG.fechaTexto(r.inicio, true), terminoTexto: QG.fechaTexto(r.termino, true), plazo: r.plazoLaborable, avance: avanceDe(r) };
       return { tareas: r.tareas.length, inicio: QG.aIso(r.inicio), termino: QG.aIso(r.termino), plazo: r.plazoLaborable, avance: avanceDe(r) };
     } catch (e) { return { tareas: c.gantt.tareas.length }; }
   }
-  /* Avance ponderado por la duración (los hitos no cuentan), de 0 a 100 */
+  /* Avance ponderado por la duración (los hitos y las tareas principales, que resumen a sus subtareas, no
+     cuentan), de 0 a 100 */
   function avanceDe(res) {
-    const con = res.tareas.filter((t) => !t.hito);
+    const con = res.tareas.filter((t) => !t.hito && !t.grupo);
     const dur = con.reduce((a, t) => a + t.dur, 0);
     return dur ? Math.round(con.reduce((a, t) => a + t.dur * Math.max(0, Math.min(100, Number(t.avance) || 0)), 0) / dur) : 0;
   }

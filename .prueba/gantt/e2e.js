@@ -48,7 +48,7 @@ const texto = (page, sel) => page.$eval(sel, (e) => e.textContent.replace(/\s+/g
   const filas = () => page.$$eval('.tbl-gantt tbody tr[data-row]', (trs) => trs.map((tr) => ({
     uid: tr.dataset.row, n: tr.querySelector('.g-num').textContent.trim(),
     nombre: tr.querySelector('[data-g="nombre"]').value,
-    dias: (tr.querySelector('[data-g="duracion"]') || {}).value || 'hito',
+    dias: (tr.querySelector('[data-g="duracion"]') || {}).value || (tr.querySelector('[data-gc^="dur:"]') || {}).textContent || 'hito',
     pred: tr.querySelector('[data-g="predecesoras"]').value,
     ini: tr.querySelector('[data-gc^="ini:"]').textContent.trim(), fin: tr.querySelector('[data-gc^="fin:"]').textContent.trim(),
     critica: tr.classList.contains('g-critica')
@@ -297,6 +297,91 @@ const texto = (page, sel) => page.$eval(sel, (e) => e.textContent.replace(/\s+/g
     await page.click('#modal button:has-text("Borrar")');
     await wait(900);
     check('borrar deja la carta sin tareas', !!(await page.$('.g-vacio')) && (await cartaDe(UID)).gantt.tareas.length === 0);
+
+    // 16b. Dos niveles (2026-11-27): 1 Mantenimiento quemador, 1.1 Desmontar, 1.2 Limpieza; 2 Montaje
+    await page.click('.g-vacio [data-act="g-tarea"]');
+    await page.keyboard.type('Mantenimiento quemador');
+    await page.keyboard.press('Tab');
+    await page.click('[data-act="g-subtarea"]');
+    await wait(200);
+    await page.keyboard.type('Desmontar quemador');
+    await page.keyboard.press('Enter');
+    await wait(300);
+    await page.keyboard.type('Limpieza quemador');
+    await page.keyboard.press('Tab');
+    f = await filas();
+    await page.fill(`[data-g="duracion"][data-gt="${f[1].uid}"]`, '2');
+    await page.fill(`[data-g="duracion"][data-gt="${f[2].uid}"]`, '3');
+    await page.click('[data-act="g-tarea"]');
+    await page.keyboard.type('Montaje');
+    await page.keyboard.press('Tab');
+    await wait(300);
+    f = await filas();
+    check('subtareas: N° 1, 1.1, 1.2, 2', f.map((x) => x.n).join(' ') === '1 1.1 1.2 2', f.map((x) => x.n));
+    check('la principal suma 5 días de sus subtareas; 1.2 va tras 1.1; 2 tras 1', f[0].dias === '5' && f[1].pred === '' && f[2].pred === '1.1' && f[3].pred === '1', f.map((x) => [x.dias, x.pred]));
+    // Desde el lunes 19-10 con el feriado del 20-10: 1.1 lun 19 y mié 21; 1.2 jue 22, vie 23 y lun 26
+    check('Montaje parte cuando terminan las subtareas (mar 27-10)', f[3].ini === '27-10-2026' && f[0].fin === '26-10-2026', [f[0].fin, f[3].ini]);
+    check('la subtarea va con sangría y la principal en negrita', await page.evaluate(() => {
+      const sub = document.querySelector('.tbl-gantt tr.g-sub .g-tarea'), gr = document.querySelector('.tbl-gantt tr.g-grupo .ci.desc');
+      return !!sub && parseFloat(getComputedStyle(sub).paddingLeft) >= 16 && !!gr && +getComputedStyle(gr).fontWeight >= 700;
+    }));
+    // Alt+Shift+← la devuelve a tarea principal; Alt+Shift+→ la vuelve a subtarea
+    await page.focus(`[data-g="nombre"][data-gt="${f[2].uid}"]`);
+    await page.keyboard.press('Alt+Shift+ArrowLeft');
+    await wait(300);
+    check('Alt+Shift+← pasa la 1.2 a tarea 2', (await filas()).map((x) => x.n).join(' ') === '1 1.1 2 3', (await filas()).map((x) => x.n));
+    await page.keyboard.press('Alt+Shift+ArrowRight');
+    await wait(300);
+    check('Alt+Shift+→ la vuelve a subtarea 1.2, con el foco en su nombre', (await filas()).map((x) => x.n).join(' ') === '1 1.1 1.2 2' && await page.evaluate((u) => document.activeElement.matches(`[data-g="nombre"][data-gt="${u}"]`), f[2].uid));
+    // Bajar la principal mueve también sus subtareas
+    await page.click(`[data-menu="tarea"][data-uid="${f[0].uid}"]`);
+    await page.waitForSelector('#pop .pop-item');
+    check('el menú ofrece «Agregar subtarea» y no «Convertir en hito» a una principal', /Agregar subtarea/.test(await texto(page, '#pop')) && !/Convertir en hito/.test(await texto(page, '#pop')));
+    await elegir('Bajar');
+    await wait(300);
+    let ff = await filas();
+    check('bajar la principal lleva sus subtareas: Montaje 1, Mantenimiento 2, 2.1, 2.2', ff.map((x) => `${x.n} ${x.nombre}`).join(' | ') === '1 Montaje | 2 Mantenimiento quemador | 2.1 Desmontar quemador | 2.2 Limpieza quemador', ff.map((x) => `${x.n} ${x.nombre}`));
+    await page.keyboard.press('Control+z');
+    await wait(300);
+    check('Ctrl+Z la devuelve', (await filas())[0].nombre === 'Mantenimiento quemador');
+    await page.screenshot({ path: path.join(SHOTS, '5-subtareas.png'), fullPage: true });
+
+    // 16c. Fechas abiertas: «Sem 1 · lun» en vez de fechas
+    if (!(await page.$('#g-cfg[open]'))) await page.click('#g-cfg summary');
+    await page.click('label:has(input[name="g-fechas"][value="abiertas"])');
+    await wait(400);
+    ff = await filas();
+    check('fechas abiertas: la tabla dice «Sem 1 · lun» y no pide fecha de inicio', ff[0].ini === 'Sem 1 · lun' && !(await page.$('#g-inicio')) && !(await page.$('#g-nolab')), [ff[0].ini]);
+    check('la lámina cuenta semanas', /Semana 1/.test(await page.$eval('#g-lienzo svg', (e) => e.textContent)));
+    await page.fill(`[data-g="noAntesDe"][data-gt="${ff[3].uid}"]`, 's3');
+    await page.keyboard.press('Tab');
+    await wait(300);
+    ff = await filas();
+    check('«No antes de» S3: Montaje parte el lunes de la semana 3', ff[3].ini === 'Sem 3 · lun' && (await page.inputValue(`[data-g="noAntesDe"][data-gt="${ff[3].uid}"]`)) === 'Sem 3 · lun', ff[3].ini);
+    await wait(600);
+    g = (await cartaDe(UID)).gantt;
+    check('se guarda: fechas abiertas y niveles', g.fechas === 'abiertas' && g.tareas.map((x) => x.nivel).join('') === '1221', g.tareas.map((x) => x.nivel));
+    const [dab] = await Promise.all([page.waitForEvent('download'), page.click('[data-act="g-pdf"]')]);
+    await dab.saveAs(path.join(SHOTS, 'abierta.pdf'));
+    const pdfA = fs.readFileSync(path.join(SHOTS, 'abierta.pdf')).toString('latin1');
+    check('el PDF abierto dice «Sem 1» y «2.1»/«1.1»', pdfA.includes('Inicio Sem 1 \\267 lun') && pdfA.includes('(1.1)'));
+    const [dxa] = await Promise.all([page.waitForEvent('download'), page.click('[data-act="g-excel"]')]);
+    const rxa = path.join(SHOTS, 'abierta.xlsx');
+    await dxa.saveAs(rxa);
+    const hojaA = await page.evaluate(async (b64) => {
+      const bin = atob(b64), u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const wb = new window.ExcelJS.Workbook();
+      await wb.xlsx.load(u.buffer);
+      const ws = wb.getWorksheet('Carta Gantt');
+      return { n: ws.getCell('A6').value, ini: ws.getCell('G5').value, sem: ws.getRow(3).getCell(10).value, bold: ws.getCell('B5').font.bold };
+    }, fs.readFileSync(rxa).toString('base64'));
+    check('el Excel abierto: N° 1.1, «Sem 1 · lun», cabecera «Semana 1», principal en negrita', hojaA.n === '1.1' && hojaA.ini === 'Sem 1 · lun' && hojaA.sem === 'Semana 1' && hojaA.bold === true, hojaA);
+    await page.screenshot({ path: path.join(SHOTS, '6-fechas-abiertas.png'), fullPage: true });
+    // Volver a fechas: Montaje vuelve a una fecha real
+    await page.click('label:has(input[name="g-fechas"][value=""])');
+    await wait(400);
+    check('volver a «Con fecha» muestra fechas otra vez', /^\d{2}-\d{2}-\d{4}$/.test((await filas())[0].ini) && !!(await page.$('#g-inicio')), (await filas())[0].ini);
 
     // 17. El Formulador ya no tiene la Carta Gantt
     await page.goto(`${RAIZ}index.html#/p/${UID}/resumen`);

@@ -47,7 +47,7 @@ check('leerFecha acepta dd-mm-aaaa y rechaza fechas imposibles', G.leerFecha('05
   check('FC: la sucesora empieza al día hábil siguiente', f(t[1].dIni) === '2026-10-21', f(t[1].dIni));
   check('CC+1: empieza un día después de que empieza la predecesora', f(t[2].dIni) === '2026-10-20', f(t[2].dIni));
   check('FF: termina el mismo día que la predecesora', f(t[3].dFin) === f(t[1].dFin), [f(t[3].dFin), f(t[1].dFin)]);
-  check('ruta crítica: A, B y D; C tiene holgura', JSON.stringify(r.criticas) === '[1,2,4]' && t[2].holgura > 0, r.criticas);
+  check('ruta crítica: A, B y D; C tiene holgura', JSON.stringify(r.criticas) === '["1","2","4"]' && t[2].holgura > 0, r.criticas);
   const neg = T({ duracion: 1, predecesoras: [FC(b, -1)] });
   const r2 = G.calcular({ inicio: '2026-10-19', tareas: [a, b, neg] });
   check('desfase negativo: se solapa un día con el final de la predecesora', f(r2.tareas[2].dIni) === f(r2.tareas[1].dFin), [f(r2.tareas[2].dIni), f(r2.tareas[1].dFin)]);
@@ -88,6 +88,74 @@ check('leerFecha acepta dd-mm-aaaa y rechaza fechas imposibles', G.leerFecha('05
   const numeros = new Map(ts.map((t, i) => [t.uid, i + 1]));
   const t = Object.assign({}, ts[3], { predecesoras: l.lista });
   check('se vuelve a escribir igual', G.textoPredecesoras(t, numeros) === '1, 2CC+1, 3FF-2', G.textoPredecesoras(t, numeros));
+}
+
+// ---- Dos niveles: tarea principal y subtareas (2026-11-27) -------------------------------------------
+{
+  // 1 Mantenimiento quemador (1.1 Desmontar 2 d, 1.2 Limpieza 3 d tras 1.1, 1.3 Revisión 1 d CC 1.1), 2 Montaje tras 1
+  const g1 = T({ nombre: 'Mantenimiento quemador', duracion: 99 });
+  const s1 = T({ nombre: 'Desmontar quemador', duracion: 2, nivel: 2 });
+  const s2 = T({ nombre: 'Limpieza quemador', duracion: 3, nivel: 2, avance: 50 });
+  const s3 = T({ nombre: 'Revisión', duracion: 1, nivel: 2 });
+  const m = T({ nombre: 'Montaje', duracion: 2 });
+  s2.predecesoras = [FC(s1)];
+  s3.predecesoras = [FC(s1, 0, 'CC')];
+  m.predecesoras = [FC(g1)];
+  const ts = [g1, s1, s2, s3, m];
+  const e = G.estructura(ts);
+  check('numeración 1, 1.1, 1.2, 1.3, 2', e.map((x) => x.num).join(' ') === '1 1.1 1.2 1.3 2', e.map((x) => x.num));
+  const r = G.calcular({ inicio: '2026-10-19', tareas: ts }); // lunes
+  const t = r.tareas;
+  check('la tarea principal dura lo que sus subtareas (5 días), no su propia duración', t[0].grupo && t[0].dur === 5 && f(t[0].dIni) === '2026-10-19' && f(t[0].dFin) === '2026-10-23', [t[0].dur, f(t[0].dIni), f(t[0].dFin)]);
+  check('la sucesora de la principal espera a todas sus subtareas', f(t[4].dIni) === '2026-10-26', f(t[4].dIni));
+  check('avance de la principal ponderado por sus subtareas (3×50/6 = 25)', t[0].avance === 25, t[0].avance);
+  check('ruta crítica sin la principal: 1.1, 1.2 y 2', JSON.stringify(r.criticas) === '["1.1","1.2","2"]' && t[3].holgura > 0, r.criticas);
+  // Predecesoras con N° de subtarea
+  const l = G.leerPredecesoras('1.2, 1CC+1', ts, m.uid);
+  check('lee «1.2» y «1CC+1»', l.errores.length === 0 && l.lista[0].uid === s2.uid && l.lista[1].uid === g1.uid && l.lista[1].tipo === 'CC', l);
+  const nums = G.numeros(ts);
+  check('se vuelve a escribir con N° de subtarea', G.textoPredecesoras(Object.assign({}, m, { predecesoras: l.lista }), nums) === '1.2, 1CC+1', G.textoPredecesoras(Object.assign({}, m, { predecesoras: l.lista }), nums));
+  const mal = G.leerPredecesoras('1, 9.9', ts, s2.uid);
+  check('una subtarea no depende de su propia principal; N° inexistente se avisa', mal.lista.length === 0 && mal.errores.length === 2, mal);
+  // Una dependencia escrita entre principal y su subtarea (datos viejos) se ignora, sin ciclo
+  const rara = G.calcular({ inicio: '2026-10-19', tareas: [Object.assign({}, g1, { predecesoras: [FC(s1)] }), s1, s2, s3, m] });
+  check('principal ↔ subtarea escrita a mano no crea ciclo', rara.errores.length === 0, rara.errores);
+  // Una subtarea en la primera fila es tarea de nivel 1
+  check('una subtarea sin principal arriba cuenta como tarea', G.estructura([T({ nivel: 2 }), T({ nivel: 2 })]).map((x) => x.num).join(' ') === '1 1.1');
+  // Dibujo: la principal en negrita, la subtarea con sangría, «1.2» en la columna N°
+  const lam = G.dibujo(r, r.tareas, { ancho: 900, escala: 'dias', columnas: true });
+  check('la lámina muestra 1.2 y la principal en negrita', lam.figuras.some((x) => x.t === 'texto' && x.s === '1.2') && lam.figuras.some((x) => x.t === 'texto' && x.s === 'Mantenimiento quemador' && x.bold));
+  const pdfb = G.pdf({ gantt: { tareas: ts }, titulo: 'Ficticio' }, r, null, new Date(2026, 9, 13));
+  check('PDF con subtareas válido y con «Tarea principal» en la leyenda', revisarPdf(pdfb) === 'ok' && Buffer.from(pdfb).toString('latin1').includes('(Tarea principal)'));
+}
+
+// ---- Fechas abiertas: «Sem 1 · lun» (2026-11-27) ----------------------------------------------------
+{
+  const a = T({ duracion: 3 }), b = T({ duracion: 4, predecesoras: [] });
+  b.predecesoras = [FC(a)];
+  const g = { fechas: 'abiertas', inicio: '2026-12-04', calendario: 'habiles', noLaborables: ['2001-01-02'], tareas: [a, b] };
+  const r = G.calcular(g);
+  check('con fechas abiertas parte el lunes de la semana 1 (sin importar la fecha de inicio ni los feriados)', r.abiertas && G.fechaTexto(r.inicio, true) === 'Sem 1 · lun' && G.fechaTexto(r.tareas[0].dFin, true) === 'Sem 1 · mié', [G.fechaTexto(r.inicio, true), G.fechaTexto(r.tareas[0].dFin, true)]);
+  check('3 + 4 días hábiles terminan el martes de la semana 2', G.fechaTexto(r.termino, true) === 'Sem 2 · mar', G.fechaTexto(r.termino, true));
+  check('lee S2, «sem 3 mié» y «día 8»', G.leerDiaAbierto('S2') === '2001-01-08' && G.leerDiaAbierto('sem 3 mié') === '2001-01-17' && G.leerDiaAbierto('día 8') === '2001-01-08' && G.leerDiaAbierto('mañana') === null);
+  const c = T({ duracion: 1, noAntesDe: G.leerDiaAbierto('S3') });
+  const r2 = G.calcular({ fechas: 'abiertas', tareas: [c] });
+  check('«no antes de» S3 cuenta en fechas abiertas', G.fechaTexto(r2.tareas[0].dIni, true) === 'Sem 3 · lun', G.fechaTexto(r2.tareas[0].dIni, true));
+  // Pasar de un modo al otro traslada «no antes de»: el inicio real equivale al lunes de la semana 1
+  const gg = { inicio: '2026-12-07', tareas: [T({ noAntesDe: '2026-12-14' })] };
+  G.cambiarFechas(gg, 'abiertas');
+  check('a fechas abiertas: 14-12 con inicio 07-12 pasa a Sem 2 · lun', gg.fechas === 'abiertas' && G.fechaTexto(G.aDia(gg.tareas[0].noAntesDe), true) === 'Sem 2 · lun', gg.tareas[0].noAntesDe);
+  G.cambiarFechas(gg, '');
+  check('y de vuelta a fechas, 14-12-2026', gg.fechas === '' && gg.tareas[0].noAntesDe === '2026-12-14', gg.tareas[0].noAntesDe);
+  // Lámina: cabecera en semanas, sin «Hoy», fechas como «Sem 1 · lun»
+  const lam = G.dibujo(r, r.tareas, { ancho: 900, escala: 'dias', columnas: true, hoy: r.inicio + 1 });
+  check('la lámina abierta dice «Semana 1» y «Sem 1 · lun», sin línea Hoy ni meses', lam.figuras.some((x) => x.s === 'Semana 1') && lam.figuras.some((x) => x.s === 'Sem 1 · lun') && !lam.figuras.some((x) => x.s === 'Hoy') && !lam.figuras.some((x) => /^ene 2001/.test(x.s || '')));
+  const sem = G.dibujo(r, r.tareas, { ancho: 900, escala: 'semanas' });
+  const mes = G.dibujo(r, r.tareas, { ancho: 900, escala: 'meses' });
+  check('escala semanas: «Semanas 1–4»; escala meses: «S1–4»', sem.figuras.some((x) => x.s === 'Semanas 1–4') && mes.figuras.some((x) => x.s === 'S1–4'));
+  const pdfb = G.pdf({ gantt: g, titulo: 'Ficticio' }, r, null, new Date(2026, 9, 13));
+  const txt = Buffer.from(pdfb).toString('latin1');
+  check('el PDF abierto dice «Inicio Sem 1 · lun» y es válido', revisarPdf(pdfb) === 'ok' && txt.includes('Inicio Sem 1 \\267 lun'), txt.match(/\(Inicio[^)]*\)/));
 }
 
 // ---- Duración sugerida desde la mano de obra -------------------------------------------------------
