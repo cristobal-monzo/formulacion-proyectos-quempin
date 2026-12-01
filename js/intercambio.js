@@ -262,6 +262,46 @@
     for await (const nombre of buzon.keys()) if (nombre.indexOf(id) >= 0 && /\.json$/i.test(nombre)) return true;
     return false;
   }
+  /* El resultado con que su destinatario atendió un mensaje ({ estado, fecha, detalle… }), o null si todavía no lo
+     atiende. Lo archiva con el mismo nombre en procesado/AAAA-MM/, el mes en que lo atendió: el del envío o el siguiente. */
+  async function resultadoDe(archivo, enviado) {
+    const h = await cargar();
+    const proc = h && await sub(h, 'procesado');
+    const d = new Date(enviado);
+    if (!proc || !archivo || isNaN(d)) return null;
+    for (const k of [0, 1]) {
+      const f = new Date(d.getFullYear(), d.getMonth() + k, 1);
+      const mes = await sub(proc, `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}`);
+      const m = mes && await leerJSON(mes, archivo);
+      if (m && m.resultado) return m.resultado;
+    }
+    return null;
+  }
+  /* Lo que pasó con un mensaje del que solo se sabe el id (2026-11-11, N° provisorio de un requerimiento del Portal):
+     { estado: 'espera' } si sigue en el buzón; su resultado si ya se archivó (este mes o los dos anteriores); null si no
+     está en ninguna parte (lo retiraron desde el Portal) o no se puede leer la carpeta (undefined). */
+  async function resultadoPorId(id) {
+    const h = await cargar();
+    if (!h || !id) return undefined;
+    const fin = `_${id}.json`;
+    try {
+      const buzon = await sub(h, 'buzon');
+      if (buzon) for await (const nombre of buzon.keys()) if (nombre.endsWith(fin)) return { estado: 'espera' };
+      const proc = await sub(h, 'procesado');
+      const hoy = new Date();
+      for (const k of [0, 1, 2]) {
+        const f = new Date(hoy.getFullYear(), hoy.getMonth() - k, 1);
+        const mes = proc && await sub(proc, `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}`);
+        if (!mes) continue;
+        for await (const nombre of mes.keys()) {
+          if (!nombre.endsWith(fin)) continue;
+          const m = await leerJSON(mes, nombre);
+          return (m && m.resultado) || { estado: 'espera' };
+        }
+      }
+    } catch (e) { return undefined; }
+    return null;
+  }
   /* Sin la API del navegador: descargar el mensaje para dejarlo a mano en «buzon». */
   function descargar(m) {
     const a = document.createElement('a');
@@ -316,9 +356,26 @@
     return m;
   }
 
+  /* Mensaje «datos-proyecto» que cambia solo el nombre que se ve en los tableros (el «Apodo» del Análisis
+     Financiero; 2026-11-09, pedido del usuario). visto: el apodo que se vio (null si no tenía). Vacío = el nombre. */
+  function mensajeApodo(tag, apodo, visto, usuario, nombre) {
+    const limpio = String(apodo || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    return {
+      esquema: ESQUEMA,
+      id: nuevoId(),
+      tipo: 'datos-proyecto',
+      destino: 'analisis-financiero',
+      origen: { herramienta: HERRAMIENTA, usuario: usuario || '', enviado: isoLocal(new Date()) },
+      proyecto: { tag },
+      valores: { Apodo: limpio || null },
+      reemplaza: { Apodo: visto || null },
+      informativo: { nombre: nombre || '', motivo: 'Cambiar el nombre, desde el Formulador' }
+    };
+  }
+
   root.QIntercambio = {
     ESQUEMA, CATEGORIAS_AF, BIBLIOTECA, CARPETA_HERRAMIENTAS, disponible, estado, conectar, permitir, desconectar, onCambio,
     carpeta: carpetaConPermiso, biblioteca: bibliotecaConPermiso, estadoBiblioteca,
-    leerCatalogoAF, leerPublicacion, leerRaiz, enviar, enBuzon, leerBuzon, descargar, mensajePresupuesto, costosAF, nombreArchivo, nuevoId, isoLocal
+    leerCatalogoAF, leerPublicacion, leerRaiz, enviar, enBuzon, leerBuzon, resultadoDe, resultadoPorId, descargar, mensajePresupuesto, mensajeApodo, costosAF, nombreArchivo, nuevoId, isoLocal
   };
 })(window);

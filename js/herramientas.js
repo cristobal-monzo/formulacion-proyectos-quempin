@@ -1,7 +1,7 @@
 /*
  * herramientas.js — Lo que el formulador intercambia con las demás herramientas de QUEMPIN,
  * además de los costos al Análisis Financiero (ese canal vive en intercambio.js y app.js).
- * Plan de integración del 2026-09-30 (Proyectos Claude/2026-09-30-plan-integracion-herramientas.md):
+ * Plan de integración del 2026-09-30 (Proyectos Claude/Documentación/Planes y análisis/2026-09-30-plan-integracion-herramientas.md):
  *
  *   lee        requerimientos.json        Planilla de Ingreso (N° de requerimiento, presupuesto…); con
  *                                         la biblioteca conectada, la planilla misma (al día)
@@ -15,6 +15,7 @@
  *              registro-documento         → Sistema QUEMPIN (Control de Documentos, tipo 81)
  *              actualizar-requerimiento   → Planilla de Ingreso (sugerencia que una persona pasa)
  *              nuevo-requerimiento        → Planilla de Ingreso (proyecto nuevo sin N°: se escribe solo)
+ *              editar-requerimiento       → Planilla de Ingreso («Exportar a la Planilla»: lo marcado se escribe solo)
  *
  * Todo lo que se envía se valida antes con el catálogo de esquemas que el procesador deja en la
  * carpeta (esquemas.json, ver js/esquemas.js). Nada de este archivo pinta: lo usa app.js.
@@ -47,7 +48,7 @@
   const PLANILLA = 'Planilla de Ingreso de Requerimientos.xlsx';
   const HOJA = 'Listado Requerimientos';
   const COLUMNAS = {
-    n: 'numero', estado: 'estado', canal: 'canal', capt: 'captador', eval: 'evaluador', titulo: 'titulo',
+    n: 'numero', estado: 'estado', canal: 'canal', capt: 'captador', eval: 'evaluador', titulo: 'titulo', cliente: 'cliente',
     ubicacion: 'ubicacion', 'id o referencia': 'referencia', apertura: 'apertura', cierre: 'cierre',
     visita: 'visita', visitador: 'visitador', 'presupuesto (iva inc)': 'presupuesto',
     'valor ofertado (iva inc)': 'valorOfertado', 'valor adjudicado (iva inc)': 'valorAdjudicado',
@@ -283,18 +284,78 @@
     return max + 1;
   }
 
-  /* Qué sugerir según el estado del proyecto: Enviada → Ofertado; Adjudicada y Cerrada → Adjudicado; Perdida →
-     No adjudicado; Descartada → Descartado (estos dos sin valor). Con los perdidos la planilla calcula
+  /* Qué sugerir según el estado del proyecto: Enviada → Ofertado; Adjudicada → Adjudicado; Cerrada → Cerrado;
+     Perdida → No adjudicado; Descartada → Descartado (estos dos sin valor). Con los perdidos la planilla calcula
      la tasa de adjudicación que usa el Flujo de Caja (requerimientos.py, resumen). */
   function cambiosParaPlanilla(p, valorConIva) {
     // Sin valor (proyecto en otra moneda y sin cotización en pesos) se avisa solo el estado
     const v = valorConIva > 0 ? Math.round(valorConIva) : null;
-    // Cerrada (2026-10-26) es una adjudicada que terminó: en la planilla sigue «Adjudicado»
-    if (p.estado === 'Adjudicada' || p.estado === 'Cerrada') return Object.assign({ estado: 'Adjudicado' }, v ? { valorAdjudicado: v } : {});
+    if (p.estado === 'Adjudicada') return Object.assign({ estado: 'Adjudicado' }, v ? { valorAdjudicado: v } : {});
+    // Cerrada (2026-10-26) es una adjudicada que terminó; la Planilla tiene «Cerrado» desde el 2026-11-09 (2026-11-25)
+    if (p.estado === 'Cerrada') return Object.assign({ estado: 'Cerrado' }, v ? { valorAdjudicado: v } : {});
     if (p.estado === 'Enviada') return Object.assign({ estado: 'Ofertado' }, v ? { valorOfertado: v } : {});
     if (p.estado === 'Perdida') return { estado: 'No adjudicado' };
     if (p.estado === 'Descartada') return { estado: 'Descartado' };
     return null;
+  }
+
+  // ---- «Exportar a la Planilla» (pedido del usuario, 2026-11-02) ----------------------------------
+  /* Lo que el proyecto le puede escribir a su fila de la Planilla de Ingreso, en el orden de la planilla. */
+  const CAMPOS_EXPORTAR = [
+    ['estado', 'Estado'], ['titulo', 'Título'], ['cliente', 'Cliente'], ['ubicacion', 'Ubicación'], ['referencia', 'ID o referencia'],
+    ['evaluador', 'Eval.'], ['presupuesto', 'Presupuesto (IVA inc.)'], ['valorOfertado', 'Valor ofertado (IVA inc.)'],
+    ['valorAdjudicado', 'Valor adjudicado (IVA inc.)']
+  ];
+  const MONTOS = ['presupuesto', 'valorOfertado', 'valorAdjudicado'];
+  const comparable = (v) => String(v === null || v === undefined ? '' : v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  // «-» es la referencia de las filas sin ID: para la planilla es una casilla vacía
+  const vacioEnPlanilla = (k, v) => (MONTOS.includes(k) ? !(Number(v) > 0) : !comparable(v) || (k === 'referencia' && comparable(v) === '-'));
+  /* «Cerrado» en la Planilla (2026-11-09, Sistema Intercambio/cierre_entregados.py: la carpeta del proyecto pasó a
+     «0 Proyectos Entregados») es un «Adjudicado» que ya se entregó: cumple lo que pide una oferta Adjudicada o Cerrada,
+     y no se ofrece volverlo a «Adjudicado» (eso lo reabriría). */
+  const estadoCumple = (actual, deseado) => comparable(actual) === comparable(deseado)
+    || (comparable(deseado) === 'adjudicado' && comparable(actual) === 'cerrado');
+  const igualEnPlanilla = (k, a, b) => (MONTOS.includes(k) ? Math.abs((Number(a) || 0) - (Number(b) || 0)) < 1
+    : k === 'estado' ? estadoCumple(a, b) : comparable(a) === comparable(b));
+  /* Las casillas en que la planilla no dice lo que dice el proyecto: [{ campo, etiqueta, actual, nuevo, marcado }].
+     datos: { valor (con IVA: el ofertado o el adjudicado, según el estado), presupuesto (con IVA), referencia (el ID,
+     si su categoría lo lleva) }. Lo que el proyecto no tiene no se ofrece: nunca vacía una casilla. Parten marcados
+     el estado, los valores y lo que la planilla tiene vacío; lo que ya dice otra cosa (título, cliente…) parte sin
+     marcar, porque pudo escribirlo alguien a propósito. */
+  function camposParaExportar(p, fila, datos) {
+    const d = datos || {};
+    const est = cambiosParaPlanilla(p, d.valor) || {};
+    const propio = {
+      estado: est.estado, titulo: p.titulo, cliente: p.cliente, ubicacion: p.ubicacion, referencia: d.referencia,
+      evaluador: p.responsable, presupuesto: d.presupuesto, valorOfertado: est.valorOfertado, valorAdjudicado: est.valorAdjudicado
+    };
+    const f = fila || {};
+    const out = [];
+    CAMPOS_EXPORTAR.forEach(([campo, etiqueta]) => {
+      const v = propio[campo];
+      const nuevo = MONTOS.includes(campo) ? (Number(v) > 0 ? Math.round(Number(v)) : null)
+        : String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ').trim() || null;
+      if (nuevo === null) return;
+      const actual = f[campo] === undefined || f[campo] === '' ? null : f[campo];
+      if (igualEnPlanilla(campo, actual, nuevo)) return;
+      out.push({ campo, etiqueta, actual, nuevo, marcado: vacioEnPlanilla(campo, actual) || ['estado', 'valorOfertado', 'valorAdjudicado'].includes(campo) });
+    });
+    return out;
+  }
+  /* Lo marcado en «Exportar a la Planilla». planilla_escritura.py (Sistema Intercambio) lo escribe con Excel cada
+     10 minutos, en la fila de ese N° cuyo título es el que se vio (titulo). reemplaza lleva lo que mostraba la
+     planilla en cada casilla: si alguien la cambió también allá, manda el cambio más reciente. */
+  function mensajeEditarRequerimiento(p, numero, titulo, campos, usuario) {
+    const m = sobre('editar-requerimiento', 'planilla-requerimientos', usuario);
+    m.requerimiento = Object.assign({ numero: Number(numero) }, String(titulo || '').trim() ? { titulo: String(titulo) } : {});
+    m.cambios = {};
+    m.reemplaza = {};
+    campos.forEach((c) => {
+      m.cambios[c.campo] = c.nuevo;
+      m.reemplaza[c.campo] = c.actual === null || c.actual === undefined ? null : MONTOS.includes(c.campo) ? c.actual : String(c.actual);
+    });
+    m.fuente = { herramienta: HERRAMIENTA, uid: p.uid, codigo: p.codigo || '' };
+    return m;
   }
 
   // ---- Sesgo del presupuesto (Análisis Financiero) ---------------------------------------------
@@ -356,7 +417,7 @@
     publicacion, requerimientos, olvidar, paquete, validar, enviar,
     reqDe, tagDe, proyecto,
     mensajeBorrador, mensajeVenta, mensajeRegistro, mensajeSugerencia, cambiosParaPlanilla,
-    mensajeNuevoRequerimiento, siguienteNumero,
+    mensajeNuevoRequerimiento, siguienteNumero, camposParaExportar, mensajeEditarRequerimiento, igualEnPlanilla, estadoCumple,
     sensibilidadDesdeSesgo, preciosReferencia, buscarPrecios,
     cotizacionesDe, estadoEnSistema, siguienteFolio, lecturaEstado
   };

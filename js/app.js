@@ -80,6 +80,7 @@
   const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
   const ICON = {
     plus: svg('<path d="M12 5v14M5 12h14"/>'),
+    search: svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>'),
     upload: svg('<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>'),
     download: svg('<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>'),
     trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
@@ -99,6 +100,7 @@
     layers: svg('<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>'),
     version: svg('<path d="M8 4h11a1 1 0 0 1 1 1v11"/><rect x="4" y="8" width="12" height="12" rx="1"/><path d="M10 11v6M7 14h6"/>'),
     open: svg('<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
+    enlace: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
     sparkle: svg('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>'),
     target: svg('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'),
     x: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
@@ -129,6 +131,11 @@
     partIdx: new Map(),
     tab: 'ficha',
     filtro: { materiales: '', equipos: '', manoObra: '', otros: '' },
+    buscar: { materiales: '', equipos: '', manoObra: '', otros: '' }, // texto del buscador de cada tabla de costos
+    orden: { materiales: '', equipos: '', manoObra: '', otros: '' }, // '' como se ingresaron · mayor · menor · az
+    // Filas marcadas en cada tabla de costos, para eliminar varias de una vez (2026-11-12)
+    sel: { materiales: new Set(), equipos: new Set(), manoObra: new Set(), otros: new Set() },
+    selAncla: null, // última casilla marcada: con Mayús se marca el tramo hasta ahí
     apuOpen: new Set(),
     kpiOpen: new Set(),
     abiertos: new Set(), // secciones desplegables abiertas (parámetros de la ficha, ayudas)
@@ -139,7 +146,7 @@
     utilUndo: null,
     // resp: '' (todos), '@yo' (Mis proyectos: el responsable es el usuario; se recuerda en este
     // navegador), '@sin' (sin responsable) o unas iniciales
-    list: { q: '', estado: '', resp: misProyectosGuardado() ? '@yo' : '', mes: '', sort: { k: 'mod', dir: -1 } },
+    list: { q: '', estado: '', resp: misProyectosGuardado() ? '@yo' : '', mes: '', tipo: '', sort: { k: 'mod', dir: -1 } },
     conflicto: false,
     buscando: null // uid del proyecto que un enlace pidió y todavía no llega de la carpeta compartida
   };
@@ -300,23 +307,39 @@
     tip.style.left = Math.max(8, left) + 'px';
     tip.style.top = top + 'px';
   }
+  // data-tip-de (2026-11-05): el «i» de un campo muestra lo que dice en ese momento su nota escondida (la que el código
+  // puede cambiar y que los lectores de pantalla leen con aria-describedby)
+  const tipDe = (el) => (el.dataset.tipDe ? esc((($('#' + el.dataset.tipDe) || {}).textContent || '').trim()) : el.dataset.tip);
+  // Dentro de una ventana emergente (una <dialog> modal, en la capa superior) el globo va adentro de ella, o quedaría detrás
+  const tipEn = (el) => { const host = el.closest('dialog[open]') || document.body; if (tip.parentNode !== host) host.appendChild(tip); };
   document.addEventListener('mousemove', (e) => {
-    const el = e.target.closest && e.target.closest('[data-tip]');
+    const el = e.target.closest && e.target.closest('[data-tip], [data-tip-de]');
     if (!el) { tip.classList.remove('show'); return; }
-    tip.innerHTML = el.dataset.tip;
+    tipEn(el);
+    tip.innerHTML = tipDe(el);
     tip.classList.add('show');
     placeTip(e.clientX, e.clientY);
   });
   document.addEventListener('focusin', (e) => {
-    const el = e.target.closest && e.target.closest('[data-tip]');
+    const el = e.target.closest && e.target.closest('[data-tip], [data-tip-de]');
     if (!el) { tip.classList.remove('show'); return; }
     const r = el.getBoundingClientRect();
-    tip.innerHTML = el.dataset.tip;
+    tipEn(el);
+    tip.innerHTML = tipDe(el);
     tip.classList.add('show');
     placeTip(r.left + r.width / 2, r.top);
   });
   document.addEventListener('focusout', () => tip.classList.remove('show'));
+  // El «i» dentro de una etiqueta no la activa: tocarlo muestra la explicación, no abre el campo
+  document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('label .info-icon')) e.preventDefault(); });
   const info = (text) => `<span class="info-icon" tabindex="0" role="img" aria-label="${esc(text)}" data-tip="${esc(text)}">i</span>`;
+  /* La explicación de un campo, en un «i» junto a su etiqueta (pedido del usuario, 2026-11-05: interfaz limpia).
+     Su nota sigue en la página, escondida (.hint.en-icono): la leen los lectores de pantalla y el código la puede cambiar;
+     si pasa a ser un error (.err) o un dato (sin .en-icono), se ve. */
+  const infoDe = (id) => `<span class="info-icon" tabindex="0" role="img" aria-label="Más información" data-tip-de="${id}">i</span>`;
+  // Un «i» cuya explicación queda también en la página, escondida: para la que se lee en orden (lectores de pantalla)
+  let infoN = 0;
+  const infoTexto = (text) => { const id = 'info-txt-' + (++infoN); return `${infoDe(id)}<span class="visualmente-oculto" id="${id}">${esc(text)}</span>`; };
 
   // ---------------------------------------------------------------------------
   //  Menús y selectores desplegables propios
@@ -573,6 +596,7 @@
         vo === null ? { icon: ICON.folder, title: 'Elegir la carpeta de la oferta', desc: 'Para dejar ahí una copia en Excel, al día', act: 'oferta-elegir', id } : null,
         enEditor ? null : { icon: ICON.download, title: 'Exportar a Excel', desc: 'Planilla con fórmulas vivas y ficha de KPI', act: 'exp-xlsx', id },
         { icon: ICON.file, title: 'Exportar a JSON', desc: 'Para respaldar o compartir y volver a importar', act: 'exp-json', id },
+        enEditor ? { icon: ICON.sheet, title: 'Exportar a la Planilla de Ingreso', desc: 'Estado, valores y datos del proyecto a su fila del Excel', act: 'exp-planilla', id } : null,
         { icon: ICON.enviar, title: 'Enviar costos al Análisis Financiero', desc: 'Como costos proyectados del proyecto adjudicado', act: 'enviar-af', id },
         { sep: true },
         { icon: ICON.layers, title: 'Duplicar como proyecto nuevo', desc: 'En otra oferta: su carpeta le da el código', act: 'duplicar', id },
@@ -625,12 +649,23 @@
           { icon: ICON.trash, title: 'Eliminar partida', act: 'del-row', list, uid, danger: true }
         ].filter(Boolean));
       } else {
+        const it = ENLACE_LISTAS.includes(list) ? findItem(list, uid) : null;
+        const url = it ? enlaceValido(it.enlace) : '';
         items = [
           { icon: ICON.copy, title: 'Duplicar fila', desc: 'Copia justo debajo, con la misma partida', act: 'dup-row', list, uid },
+          DETALLE[list] ? { icon: ICON.copy, title: 'Copiar para otro proyecto', desc: 'Luego «Pegar» en el otro proyecto', act: 'copiar-fila', list, uid } : null,
+          it ? { icon: ICON.enlace, title: url ? 'Cambiar o quitar enlace de la fuente' : 'Agregar enlace de la fuente', desc: 'Dónde se sacó el costo unitario', act: 'enlace-editar', list, uid } : null,
+          DETALLE[list] ? { sep: true } : null,
+          DETALLE[list] ? { head: 'Mover a otra categoría' } : null
+        ].concat(DETALLE[list] ? itemsMover(list, { uid }) : [], [
           { sep: true },
           { icon: ICON.trash, title: 'Eliminar', act: 'del-row', list, uid, danger: true }
-        ];
+        ]).filter(Boolean);
       }
+    } else if (key === 'mover-sel') {
+      // Barra de selección: mueve todas las filas marcadas a otra categoría
+      const list = btn.dataset.list;
+      items = [{ head: 'Mover las filas seleccionadas a' }].concat(itemsMover(list, { sel: true }));
     } else if (key === 'alertas') {
       // Alertas de validación: cada una lleva directo a la fila que hay que corregir
       const ws = state.result.warnings.filter((w) => w.level !== 'info');
@@ -650,6 +685,8 @@
       kind: 'menu', align: btn.dataset.align || 'right', label: btn.getAttribute('aria-label') || btn.textContent.trim(), items,
       onPick: (it) => {
         if (it.catIdx !== undefined) addFromCatalog(it.catIdx);
+        else if (it.act === 'copiar-fila') copiarCostos(it.list, [it.uid]);
+        else if (it.act === 'mover-cat')moverACategoria(it.list, it.sel ? [...state.sel[it.list]] : [it.uid], it.to);
         else if (it.act) doAct(it.act, { id: it.id, tab: it.tab, uid: it.uid, list: it.list, dir: it.dir, url: it.url });
       }
     }, extra));
@@ -785,8 +822,12 @@
     if (cur && cur !== state.project) { resolverConflicto(cur); return; }
     const okSave = S.upsert(state.project);
     if (!okSave) setSaveState('No se pudo guardar en este navegador: exporta el proyecto', 'err');
-    else showSyncState();
+    else { anotarBase(); showSyncState(); }
   }
+  /* La base del editor: el proyecto abierto tal como quedó guardado por última vez (o como se cargó). Si
+     otra persona (otro equipo, otra pestaña) lo guarda mientras aquí hay cambios sin guardar, los dos
+     salieron de esta base y se juntan contra ella (js/fusion.js). */
+  function anotarBase() { state.base = state.project ? JSON.stringify(state.project) : null; }
   window.addEventListener('beforeunload', () => { if (saveTimer) saveNow(); });
 
   /* Hora de una fecha ISO: «14:15» si es de hoy, «22-10 18:04» si no. */
@@ -822,11 +863,41 @@
     pintarEditorCompartida();
   }
 
-  async function resolverConflicto(cur) {
+  /* Otra persona guardó el proyecto abierto mientras aquí había cambios sin guardar. Edición simultánea
+     (2026-11-10): primero se juntan los cambios de los dos contra la base común; si cambiaron datos
+     distintos, quedan los dos sin preguntar. Si cambiaron el mismo dato, se elige dato por dato. Sin base
+     común, las opciones de siempre. base: la base común que trae la carpeta (si no, la del editor);
+     autores: quién hizo los otros cambios. */
+  async function resolverConflicto(cur, base, autores) {
     if (state.conflicto) return;
+    const mio = state.project;
+    const quienCorto = (autores && autores.length ? autores.join(', ') : '')
+      || (cur.modificadoPor && cur.modificadoPor !== (S.getUser() || {}).email ? cur.modificadoPor : 'otra persona');
+    let baseComun = base || null;
+    if (!baseComun && state.base) { try { baseComun = S.normalize(JSON.parse(state.base)); } catch (e) { baseComun = null; } }
+    const F = window.QFusion;
+    // Mandarlo a la papelera (o sacarlo) no se junta: se decide con las opciones de siempre
+    const papelera = baseComun && (!!cur.eliminado !== !!baseComun.eliminado || !!mio.eliminado !== !!baseComun.eliminado);
+    if (F && baseComun && !papelera) {
+      const f = F.fusionar(baseComun, mio, cur);
+      if (!f.choques.length) { guardarJuntado(mio, f.resultado, `Se juntaron tus cambios con los de ${quienCorto}`); return; }
+      state.conflicto = true;
+      setSaveState('Cambios sin guardar: otra persona modificó este proyecto', 'err');
+      const v = await elegirChoques(f, mio, cur, quienCorto);
+      state.conflicto = false;
+      if (state.project !== mio) return;
+      if (v === 'aplicar') { guardarJuntado(mio, f.resultado, `Se juntaron tus cambios con los de ${quienCorto}`); return; }
+      if (v === 'copia') {
+        const c = copiaDeCambios(mio, ' (mis cambios)');
+        toast(`Tus cambios quedaron en ${c.codigo} v${c.version}`);
+        goProject(c, state.tab);
+        return;
+      }
+      setSaveState('Cambios sin guardar: otra persona modificó este proyecto. Edita algo para decidir.', 'err');
+      return;
+    }
     state.conflicto = true;
     setSaveState('Cambios sin guardar: otra persona modificó este proyecto', 'err');
-    const mio = state.project;
     const quien = cur.modificadoPor && cur.modificadoPor !== (S.getUser() || {}).email ? cur.modificadoPor
       : 'Alguien, en otro equipo o en otra pestaña,';
     const v = await ask({
@@ -849,11 +920,89 @@
     } else setSaveState('Cambios sin guardar: otra persona modificó este proyecto. Edita algo para decidir.', 'err');
   }
 
+  /* Guarda lo de los dos juntos y lo deja abierto. */
+  function guardarJuntado(mio, resultado, msg) {
+    if (state.project !== mio) return;
+    const p = S.normalize(resultado);
+    if (!S.upsert(p)) { setSaveState('No se pudo guardar en este navegador: exporta el proyecto', 'err'); return; }
+    recargarProyecto(S.get(p.uid));
+    toast(msg);
+  }
+
+  // Nombres de los datos de un proyecto, para la lista de choques
+  const LISTAS_FUSION = { partidas: 'Partidas', materiales: 'Materiales', equipos: 'Equipos', manoObra: 'Mano de obra', otros: 'Otros', entregables: 'Entregables', tareas: 'Tareas' };
+  const CAMPOS_FUSION = {
+    titulo: 'Título', cliente: 'Cliente', idLicitacion: 'ID de licitación', ubicacion: 'Ubicación', responsable: 'Responsable', fecha: 'Fecha',
+    estado: 'Estado', descripcion: 'Descripción', categoria: 'Categoría', tipoProyecto: 'Tipo de proyecto', nombre: 'Nombre', tipo: 'Tipo', listo: 'Listo',
+    unidad: 'Unidad', cantidad: 'Cantidad', costoUnitario: 'Costo unitario', partida: 'Partida', utilidadTipo: 'Tipo de utilidad', utilidadValor: 'Utilidad',
+    n1p: 'Nivel 1 · personas', n1d: 'Nivel 1 · días', n2p: 'Nivel 2 · personas', n2d: 'Nivel 2 · días', n3p: 'Nivel 3 · personas', n3d: 'Nivel 3 · días',
+    parametros: 'Parámetros', moneda: 'Moneda', iva: 'IVA', gastosGenerales: 'Gastos generales', imprevistos: 'Imprevistos', tarifaN1: 'Tarifa nivel 1',
+    tarifaN2: 'Tarifa nivel 2', tarifaN3: 'Tarifa nivel 3', margenObjetivo: 'Margen objetivo', margenMinimo: 'Margen mínimo', metaUtilidadDH: 'Meta de utilidad por día-hombre',
+    presupuestoMaximo: 'Presupuesto máximo', presupuestoIncluyeIva: 'Presupuesto incluye IVA', sensibilidad: 'Sensibilidad', catalogoOtros: 'Catálogo de otros',
+    vinculos: 'Vínculos', requerimiento: 'N° de requerimiento', eliminado: 'En la papelera'
+  };
+  /* «Materiales › Flanges de 2'' › Costo unitario» */
+  function etiquetaChoque(ch, mio, cur) {
+    const partes = [];
+    let a = mio, b = cur;
+    ch.ruta.forEach((paso) => {
+      if (paso && typeof paso === 'object') {
+        const x = (Array.isArray(a) && a.find((i) => i && i.uid === paso.uid)) || (Array.isArray(b) && b.find((i) => i && i.uid === paso.uid)) || null;
+        partes.push((x && (x.descripcion || x.nombre)) || 'Ítem sin nombre');
+        a = Array.isArray(a) ? a.find((i) => i && i.uid === paso.uid) : undefined;
+        b = Array.isArray(b) ? b.find((i) => i && i.uid === paso.uid) : undefined;
+      } else {
+        partes.push(LISTAS_FUSION[paso] || CAMPOS_FUSION[paso] || paso);
+        a = a ? a[paso] : undefined;
+        b = b ? b[paso] : undefined;
+      }
+    });
+    return partes.join(' › ');
+  }
+  /* Cómo se ve un valor en la lista de choques. */
+  function valorChoque(ch, lado, proyecto) {
+    const v = ch[lado];
+    if (ch.item) return v === undefined ? '<i>Lo borró</i>' : '<i>Lo cambió</i>';
+    if (v === undefined || v === null || v === '') return '<i>vacío</i>';
+    const campo = ch.ruta[ch.ruta.length - 1];
+    if (campo === 'partida') {
+      const pt = (proyecto.partidas || []).find((x) => x.uid === v);
+      return esc(pt ? pt.descripcion || 'Partida sin nombre' : '—');
+    }
+    if (typeof v === 'boolean') return v ? 'Sí' : 'No';
+    if (typeof v === 'number') return esc(nf(v));
+    if (typeof v === 'object') return '<i>Otros valores</i>';
+    return esc(String(v).length > 80 ? String(v).slice(0, 80) + '…' : v);
+  }
+  /* Los dos cambiaron los mismos datos: se elige uno por uno. Devuelve 'aplicar' (ya aplicado sobre
+     f.resultado), 'copia' o null. */
+  async function elegirChoques(f, mio, cur, quien) {
+    const filas = f.choques.map((ch, i) => `<tr>
+        <td>${esc(etiquetaChoque(ch, mio, cur))}</td>
+        <td><label class="choque-op"><input type="radio" name="choque-${i}" value="mio" checked> ${valorChoque(ch, 'mio', mio)}</label></td>
+        <td><label class="choque-op"><input type="radio" name="choque-${i}" value="suyo"> ${valorChoque(ch, 'suyo', cur)}</label></td></tr>`).join('');
+    const v = await ask({
+      title: 'Cambiaron lo mismo a la vez',
+      wide: true,
+      body: `<p><b>${esc(quien)}</b> cambió ${f.choques.length === 1 ? 'un dato' : f.choques.length + ' datos'} que tú también cambiaste. Elige qué dejar en cada uno ${info('El resto de los cambios de los dos ya está junto. Lo que no elijas como tuyo queda como lo dejó la otra persona.')}</p>
+        <div class="tabla-contenedor"><table class="tbl choques"><thead><tr><th>Dato</th><th>Tuyo</th><th>De ${esc(quien)}</th></tr></thead><tbody>${filas}</tbody></table></div>`,
+      buttons: [{ label: 'Guardar los míos como copia', value: 'copia', left: true }, { label: 'Aplicar', value: 'aplicar', primary: true }]
+    });
+    if (v !== 'aplicar') return v;
+    const dlg = $('#modal');
+    f.choques.forEach((ch, i) => {
+      const r = dlg.querySelector(`input[name="choque-${i}"]:checked`);
+      window.QFusion.aplicarEleccion(f.resultado, ch, r && r.value === 'suyo' ? 'suyo' : 'mio');
+    });
+    return 'aplicar';
+  }
+
   /* Reemplaza el proyecto abierto por su versión guardada, manteniendo la pestaña y el foco. */
   function recargarProyecto(p) {
     if (!p) return;
     const foco = document.activeElement && app.contains(document.activeElement) ? focusKeyOf(document.activeElement) : null;
     state.project = p;
+    anotarBase();
     state.utilUndo = null;
     iniciarHistorial(p); // lo anterior era sobre la versión reemplazada
     recalc();
@@ -995,6 +1144,28 @@
     e.preventDefault();
     if (rehacer) rehacerCambio(); else deshacerCambio();
   });
+  /* Ctrl+C copia las filas seleccionadas y Ctrl+V pega lo copiado (2026-11-26), solo en una tabla de
+     costos y fuera de un campo de texto: ahí siguen copiando y pegando texto como siempre. Una casilla
+     de selección cuenta como fuera de un campo. */
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.isComposing || !state.project || !DETALLE[state.tab]) return;
+    const k = (e.key || '').toLowerCase();
+    if (k !== 'c' && k !== 'v') return;
+    if ($('#modal').open || (P && pop.contains(e.target))) return;
+    const t = e.target;
+    const campo = t.closest && t.closest('input:not([type="checkbox"]), textarea, select, [contenteditable="true"]');
+    if (campo) return;
+    if (k === 'c') {
+      const sel = state.sel[state.tab];
+      if (!sel || !sel.size || String(window.getSelection ? window.getSelection() : '').trim()) return;
+      e.preventDefault();
+      copiarCostos(state.tab, [...sel]);
+    } else {
+      if (!leerCopiados()) return;
+      e.preventDefault();
+      pegarCopiados();
+    }
+  });
 
   // ---------------------------------------------------------------------------
   //  Cálculo
@@ -1011,6 +1182,11 @@
   /* Código de una partida del proyecto abierto: PB la partida base, P1, P2… las demás */
   const codP = (uid) => (state.partIdx.get(uid) || {}).code || '';
   const cotizables = (p) => p.partidas.filter((pt) => !pt.base);
+  /* Los gastos generales e imprevistos que se aplican, en palabras ('' si ninguno). Van en el precio de cada partida
+     (ggimp de js/calc.js) y no en su utilidad: sin escribirlos, costo + utilidad no daba el precio (observación del
+     equipo, 2026-11-02). */
+  const nombreGGImp = (par) => [S.pctGG(par) > 0 && 'gastos generales', S.pctImp(par) > 0 && 'imprevistos'].filter(Boolean).join(' e ');
+  const lineaGGImp = (uid, par) => (nombreGGImp(par) ? `+ <span data-c="P:${uid}:ggimp" data-fmt="clp"></span> de ${nombreGGImp(par)}` : '');
   function resolve(key) {
     const r = state.result;
     const [t, a, b, c] = key.split(':');
@@ -1023,6 +1199,8 @@
       return p[b];
     }
     if (t === 'L') { const l = state.lineIdx.get(b); return l ? l[c] : null; }
+    // F:<lista>:<campo>: suma de las filas que se ven con el filtro y el buscador de esa tabla
+    if (t === 'F') return visibles(a).reduce((s, it) => { const l = state.lineIdx.get(it.uid); return s + (l ? num(l[b]) : 0); }, 0);
     return null;
   }
   function updateCalc() {
@@ -1065,6 +1243,7 @@
   // ---------------------------------------------------------------------------
   function route() {
     if (saveTimer) saveNow();
+    if (QC()) QC().alAbrir();   // al salir del proyecto se saca la marca de «está editando»
     // Al salir de un presupuesto, su Excel de la carpeta de la oferta se pone al día de inmediato
     if (state.project && ofertaActiva()) QO().guardarPendientes();
     closePop();
@@ -1111,6 +1290,20 @@
       state.list.q = clave;
       state.avisoLista = { tipo, clave, n: ps.length };
       renderList();
+      // «Formular» desde el Portal (#/req/N/crear): sin proyecto de ese N°, abre directo el diálogo de nuevo proyecto
+      if (tipo === 'req' && parts[2] === 'crear' && !ps.length && /^\d{1,6}$/.test(clave)) {
+        history.replaceState(null, '', `#/req/${encodeURIComponent(clave)}`);
+        (async () => {
+          // Recién abierto el Formulador, la carpeta del equipo puede no estar conectada todavía: se espera un momento
+          // antes de pedirla (si no, «Formular →» mostraba «Conecta la biblioteca del equipo» a quien ya la tenía)
+          for (let i = 0; i < 20 && QI(); i++) {
+            const e = await QI().estado().catch(() => ({}));
+            if (e.conectada) break;
+            await new Promise((r) => setTimeout(r, 250));
+          }
+          if (await exigirCarpeta()) await crearProyectoLocal({ numero: clave });
+        })();
+      }
     } else if (parts[0] === 'papelera') {
       state.project = null;
       renderPapelera();
@@ -1154,13 +1347,13 @@
       ${p ? `<a class="viz-modnav-tab is-active" id="modnav-proj" href="#/p/${p.uid}/${state.tab}" aria-current="page"><span></span></a>` : ''}
       <a class="viz-modnav-tab ${where === 'guia' ? 'is-active' : ''}" href="#/guia" ${where === 'guia' ? 'aria-current="page"' : ''}>Guía de uso</a>`;
     const sub = $('#hdr-sub');
-    if (where === 'guia') sub.textContent = 'Cómo formular un proyecto y leer su evaluación';
-    else if (where === 'lista') sub.textContent = SUBTITULO;
+    if (where === 'guia' || where === 'lista') sub.textContent = SUBTITULO;
     if (p) updateHeader();
   }
 
   function goProject(p, tab) { location.hash = `#/p/${p.uid}/${tab || 'ficha'}`; }
-  const SUBTITULO = 'Formulación y seguimiento de cada oferta, de la planilla a la ejecución';
+  // Sin subtítulo bajo el nombre de la herramienta (2026-11-05: interfaz limpia)
+  const SUBTITULO = '';
 
   // ---------------------------------------------------------------------------
   //  LISTADO DE PROYECTOS
@@ -1204,8 +1397,8 @@
     app.innerHTML = `<div class="viz-container page">
       <div class="page-head">
         <div>
-          <h2>Proyectos</h2>
-          <p>${all.length ? 'Ábrelo para seguir donde quedó: bajo su estado dice qué sigue.' : 'Aquí se crean los proyectos de QUEMPIN y se siguen de la formulación a la ejecución.'}</p>
+          <h2>Proyectos${all.length ? ' ' + info('Ábrelo para seguir donde quedó: bajo su estado dice qué sigue.') : ''}</h2>
+          ${all.length ? '' : '<p>Aquí se crean los proyectos de QUEMPIN y se siguen de la formulación a la ejecución.</p>'}
           <p class="compartida-linea" id="compartida-linea" hidden></p>
         </div>
         ${all.length ? `<div class="actions">
@@ -1221,8 +1414,13 @@
         <div class="kpis" id="list-kpis"></div>
         <div class="viz-filterbar">
           <div class="viz-filtergrid">
-            <div class="viz-field span-6"><label for="list-search">Buscar</label>
-              <input type="search" id="list-search" class="${L.q ? 'is-set' : ''}" placeholder="Código, título, cliente, categoría, ubicación o responsable" value="${esc(L.q)}" autocomplete="off"></div>
+            <div class="viz-field span-4"><label for="list-search">Buscar</label>
+              <input type="search" id="list-search" class="${L.q ? 'is-set' : ''}" placeholder="Código, título, cliente, categoría, tipo, ubicación o responsable" value="${esc(L.q)}" autocomplete="off"></div>
+            <div class="viz-field span-2"><label for="list-tipo">Tipo</label>
+              <select id="list-tipo" class="${L.tipo ? 'is-set' : ''}">
+                <option value="">Todos los tipos</option>
+                ${S.TIPOS_PROYECTO.concat('—').map((x) => `<option value="${esc(x)}" ${L.tipo === x ? 'selected' : ''}>${x === '—' ? 'Sin definir' : esc(x)}</option>`).join('')}
+              </select></div>
             <div class="viz-field span-3"><label for="list-mes">Ingresados en</label>
               <select id="list-mes" class="${L.mes ? 'is-set' : ''}">
                 <option value="">Todos los meses</option>
@@ -1269,7 +1467,8 @@
       .filter((p) => !L.estado || p.estado === L.estado)
       .filter((p) => pasaResponsable(p, L.resp))
       .filter((p) => !L.mes || mesIngreso(p) === L.mes)
-      .filter((p) => !q || norm([p.codigo, p.titulo, p.cliente, p.idLicitacion, S.categoriaDe(p), p.responsable, p.ubicacion, QH() ? QH().reqDe(p) : '', (vinculoAF(p) || {}).tag].join(' ')).includes(q));
+      .filter((p) => !L.tipo || (S.tipoProyectoDe(p) || '—') === L.tipo)
+      .filter((p) => !q || norm([p.codigo, p.titulo, p.cliente, p.idLicitacion, S.categoriaDe(p), S.tipoProyectoDe(p), p.responsable, p.ubicacion, QH() ? QH().reqDe(p) : '', (vinculoAF(p) || {}).tag].join(' ')).includes(q));
   }
   /* Proyectos de un N° de requerimiento o de un TAG del Análisis Financiero, del más nuevo al más viejo
      (versión más alta y, a igual versión, el último modificado). */
@@ -1290,7 +1489,28 @@
     return `<div class="nota" role="status"><span>Llegaste desde otra herramienta, pero en este navegador todavía no hay un proyecto con ${que}.${compartiendo() ? ' Si lo formuló un colega, aparece cuando llegue de la carpeta del equipo.' : ''}</span><span class="actions">${crear}<button type="button" class="btn btn-ghost btn-sm" data-act="limpiar-filtros">Ver todos</button></span></div>`;
   }
 
+  /* Con el botón del mouse apretado sobre la tabla, la lista no se redibuja: si la fila cambia entre
+     apretar y soltar, el navegador no da el clic y abrir un proyecto pedía dos clics (2026-11-13).
+     Lo que llegue en ese momento (cambios de la carpeta del equipo) se pinta justo después del clic. */
+  let listaApretada = false, listaPendiente = false;
+  document.addEventListener('pointerdown', (e) => {
+    listaApretada = e.button === 0 && !!(e.target.closest && e.target.closest('#list-body'));
+  }, true);
+  const soltarLista = () => {
+    if (!listaApretada) return;
+    setTimeout(() => {   // después del clic, que ya pudo abrir el proyecto
+      listaApretada = false;
+      if (!listaPendiente) return;
+      listaPendiente = false;
+      if (!state.project && $('#list-body')) refreshList();
+    }, 0);
+  };
+  document.addEventListener('pointerup', soltarLista, true);
+  document.addEventListener('pointercancel', soltarLista, true);
+  window.addEventListener('blur', soltarLista);   // soltado fuera de la ventana
+
   function refreshList() {
+    if (listaApretada) { listaPendiente = true; return; }
     const list = listFiltered();
     const rs = new Map(list.map((p) => [p.uid, computeProject(p)]));
     renderListKpis(list, rs);
@@ -1356,6 +1576,7 @@
     if (L.estado) chips.push(['estado', 'Estado', L.estado]);
     if (L.resp) chips.push(['resp', 'Responsable', nombreFiltroResp(L.resp)]);
     if (L.mes) chips.push(['mes', 'Ingresados en', nombreMes(L.mes)]);
+    if (L.tipo) chips.push(['tipo', 'Tipo', L.tipo === '—' ? 'Sin definir' : L.tipo]);
     el.innerHTML = `<span class="viz-resultcount"><strong>${n}</strong> de ${plural(total, 'proyecto')}${chips.length ? '' : ' · sin filtros'}</span>
       <span class="viz-chips">${chips.map(([k, l, v]) => `<button type="button" class="viz-chip" data-act="quitar-filtro" data-k="${k}" aria-label="Quitar filtro ${esc(l)}"><span class="k">${esc(l)}:</span><span class="v">${esc(v)}</span><span class="x" aria-hidden="true">×</span></button>`).join('')}</span>
       ${chips.length ? '<button type="button" class="viz-clearbtn" data-act="limpiar-filtros">Limpiar filtros</button>' : ''}`;
@@ -1408,7 +1629,7 @@
       const chipAlertas = nAlert ? `<span class="chip ${nErr ? 'bad' : 'warn'}" title="${plural(nAlert, 'alerta')}">${nErr ? '✖' : '▲'} ${nAlert}</span>` : '';
       return `<tr class="clickable" data-open="${p.uid}" data-destino="${destinoDe(p, r)}" tabindex="0" aria-label="Abrir ${esc(p.codigo)} ${esc(p.titulo || 'Sin título')}${s ? `. ${esc(s.corto)}` : ''}">
         <td class="nowrap code"><span class="code-badge" title="${esc(p.codigo || '')}">${esc(p.codigo || '—')}</span><span class="ver">v${esc(p.version)}</span>${chipAlertas ? `<div class="en-linea l2">${chipAlertas}</div>` : ''}</td>
-        <td class="col-titulo"><div class="proj-title">${esc(p.titulo || 'Sin título')}</div><div class="proj-sub">${esc([S.categoriaDe(p), p.cliente, p.ubicacion].filter(Boolean).join(' · ') || '—')}</div>
+        <td class="col-titulo"><div class="proj-title">${esc(p.titulo || 'Sin título')}</div><div class="proj-sub">${esc([S.tipoProyectoDe(p), S.categoriaDe(p), p.cliente, p.ubicacion].filter(Boolean).join(' · ') || '—')}</div>
           <div class="proj-sub en-linea l1">${esc(p.responsable ? `Responsable: ${p.responsable}` : 'Sin responsable')}<span class="en-linea l2"> · ${esc(fechaCorta(p.fecha))}</span></div>${carpetaCorta(p)}${aqui.has(p.uid) ? '<span class="chip warn solo-aqui" title="No está en la carpeta del equipo">Solo en este navegador</span>' : ''}</td>
         <td class="col-resp" data-label="Responsable">${esc(p.responsable || '—')}</td>
         <td class="nowrap col-fecha" data-label="Fecha">${esc(fechaCorta(p.fecha))}</td>
@@ -1429,11 +1650,20 @@
     const valid = TABS.some((t) => t.id === tab);
     if (!state.project || state.project.uid !== p.uid) {
       state.filtro = { materiales: '', equipos: '', manoObra: '', otros: '' };
+      state.buscar = { materiales: '', equipos: '', manoObra: '', otros: '' };
+      state.orden = { materiales: '', equipos: '', manoObra: '', otros: '' };
+      state.sel = { materiales: new Set(), equipos: new Set(), manoObra: new Set(), otros: new Set() };
+      state.selAncla = null;
       state.apuOpen = new Set();
       state.utilUndo = null;
     }
+    // La base para juntar cambios simultáneos: el proyecto como llega (guardado). Al cambiar solo de
+    // pestaña es el mismo objeto, quizás con cambios sin guardar, y la base no se toca.
+    const otro = state.project !== p;
     state.project = p;
+    if (otro || !state.base) anotarBase();
     state.tab = valid ? tab : 'ficha';
+    if (QC()) QC().alAbrir();   // la marca de «está editando» se pone al día
     // Al volver al mismo proyecto sin cambios de otros, el historial sigue
     if (hist.uid !== p.uid || fotoProyecto(p) !== hist.actual) iniciarHistorial(p);
     recalc();
@@ -1532,12 +1762,29 @@
     const nErr = r.warnings.filter((w) => w.level === 'error').length;
     const nWarn = r.warnings.filter((w) => w.level === 'warn').length;
     const txt = nErr || nWarn ? [nErr ? plural(nErr, 'error', 'errores') : '', nWarn ? plural(nWarn, 'aviso') : ''].filter(Boolean).join(' y ') : 'sin alertas';
-    const iva = nf(num(state.project.parametros.iva));
+    const t = r.totals;
+    const par = state.project.parametros;
+    const tasa = (v) => `${nf(num(v))} %`;
+    const fila = (l, v, cls = '') => `<div class="ld-fila ${cls}"><span>${l}</span><span>${v}</span></div>`;
+    // Al pasar el mouse (o con foco) sobre el neto o la utilidad: el desglose completo hasta el bruto
+    // (pedido del usuario, 2026-11-10: la barra muestra neto, utilidad y alertas; el resto, en el detalle)
+    const detalle = `<div class="lectura-detalle" role="tooltip" id="lectura-detalle">
+        ${fila('Materiales', dinero(t.mat))}${fila('Equipos', dinero(t.eq))}${fila('Mano de obra', dinero(t.mo))}${fila('Otros', dinero(t.otros))}
+        ${fila('Costo directo', dinero(t.cd), 'sub')}
+        ${fila(`Gastos generales${par.aplicaGG === false ? '' : ' ' + tasa(par.gastosGenerales)}`, dinero(t.gg))}
+        ${fila(`Imprevistos${par.aplicaImp === false ? '' : ' ' + tasa(par.imprevistos)}`, dinero(t.imp))}
+        ${fila('Costo total', dinero(t.costoTotal), 'sub')}
+        ${fila('Utilidad', dinero(t.utilidad))}
+        ${fila('Precio neto', dinero(t.precioNeto), 'sub')}
+        ${fila(`IVA ${tasa(par.iva)}`, dinero(t.iva))}
+        ${fila('Precio bruto', dinero(t.precioBruto), 'sub')}
+        ${fila(`<span class="dot ${r.status.margen}" aria-hidden="true" style="margin:0 6px 0 0"></span>Margen (utilidad / neto)`, pct(r.kpis.margen), 'ld-ind ld-sep')}
+        ${fila('Markup (utilidad / costo)', pct(r.kpis.markup), 'ld-ind')}
+      </div>`;
     pintar(el, `
-      <div class="lectura-item"><span class="l">Precio neto</span><span class="v">${dinero(r.totals.precioNeto)}</span></div>
-      <div class="lectura-item" title="Precio neto + IVA ${iva} %: lo que paga el cliente"><span class="l">Precio bruto</span><span class="v">${dinero(r.totals.precioBruto)}</span></div>
-      <div class="lectura-item"><span class="l">Margen</span><span class="v"><span class="dot ${r.status.margen}" aria-hidden="true" style="margin:0"></span>${pct(r.kpis.margen)}</span></div>
-      <div class="lectura-item"><span class="l">Alertas</span><button type="button" class="v" data-menu="alertas" aria-haspopup="menu" aria-expanded="false" aria-label="Alertas: ${txt}. Ver y corregir">${nErr ? `<span class="chip bad">✖ ${nErr}</span>` : ''}${nWarn ? `<span class="chip warn">▲ ${nWarn}</span>` : ''}${!nErr && !nWarn ? '<span class="chip ok">✔ 0</span>' : ''}</button></div>`);
+      <div class="lectura-item con-detalle" tabindex="0" aria-describedby="lectura-detalle"><span class="l">Precio neto</span><span class="v">${dinero(t.precioNeto)}</span></div>
+      <div class="lectura-item con-detalle" tabindex="0" aria-describedby="lectura-detalle"><span class="l">Utilidad</span><span class="v"><span class="dot ${r.status.margen}" aria-hidden="true" style="margin:0"></span>${dinero(t.utilidad)}</span></div>
+      <div class="lectura-item"><span class="l">Alertas</span><button type="button" class="v" data-menu="alertas" aria-haspopup="menu" aria-expanded="false" aria-label="Alertas: ${txt}. Ver y corregir">${nErr ? `<span class="chip bad">✖ ${nErr}</span>` : ''}${nWarn ? `<span class="chip warn">▲ ${nWarn}</span>` : ''}${!nErr && !nWarn ? '<span class="chip ok">✔ 0</span>' : ''}</button></div>${detalle}`);
   }
 
   /* Estado de cada paso: 'ok' (completo), 'err', 'warn' o 'pend', y qué falta para completarlo.
@@ -1627,8 +1874,7 @@
     const k = 'ayuda-' + tab;
     return `<div class="paso-head">
         <div class="paso-head-txt">
-          <h3 class="paso-titulo"><span class="paso-num">${rotuloPaso}</span>${esc(titulo)}</h3>
-          <p class="paso-proposito">${esc(PROPOSITO[tab])}</p>
+          <h3 class="paso-titulo"><span class="paso-num visualmente-oculto">${rotuloPaso}: </span>${esc(titulo)} ${info(PROPOSITO[tab])}</h3>
         </div>
         ${ayuda ? `<details class="ayuda no-print" data-open-key="${k}" ${state.abiertos.has(k) ? 'open' : ''}>
           <summary>${ICON.help}<span>${rotulo || '¿Cómo se calcula?'}</span></summary>
@@ -1715,7 +1961,9 @@
     const input = `<input class="input" id="f-${path}" ${attrs} data-f="${path}" value="${esc(v === null || v === undefined ? '' : v)}" ${o.placeholder ? `placeholder="${esc(o.placeholder)}"` : ''}>`;
     const wrapped = o.suffix ? `<div class="input-affix">${input}<span class="affix">${o.suffix}</span></div>`
       : o.prefix ? `<div class="input-affix pre">${input}<span class="affix">${o.prefix}</span></div>` : input;
-    return `<div class="campo ${o.cls || ''}"><label for="f-${path}">${label}${o.opcional ? ' <span class="opc">(opcional)</span>' : ''}</label>${wrapped}${o.hint ? `<span class="hint" ${o.hintId ? `id="${o.hintId}"` : ''}>${o.hint}</span>` : ''}</div>`;
+    // o.hintIcono: la nota va en un «i» junto a la etiqueta (necesita o.hintId)
+    const icono = o.hint && o.hintIcono && o.hintId;
+    return `<div class="campo ${o.cls || ''}"><label for="f-${path}">${label}${o.opcional ? ' <span class="opc">(opcional)</span>' : ''}${icono ? ' ' + infoDe(o.hintId) : ''}</label>${wrapped}${o.hint ? `<span class="hint${icono ? ' en-icono' : ''}" ${o.hintId ? `id="${o.hintId}"` : ''}>${o.hint}</span>` : ''}</div>`;
   };
   /* Responsable del proyecto (2026-10-16): una de las iniciales del equipo (js/usuario.js). Un texto
      de antes que no está en la lista se conserva como una opción más. */
@@ -1725,10 +1973,10 @@
     const elegida = equipo.find((r) => r === actual.toUpperCase()) || actual;
     const opciones = [''].concat(equipo, elegida && !equipo.includes(elegida) ? [elegida] : []);
     const u = yo();
-    return `<div class="campo"><label for="f-responsable">Responsable</label>
+    return `<div class="campo"><label for="f-responsable">Responsable ${infoDe('resp-hint')}</label>
       <select class="input" id="f-responsable" data-f="responsable" aria-describedby="resp-hint">${opciones.map((v) =>
         `<option value="${esc(v)}" ${v === elegida ? 'selected' : ''}>${v ? esc(v) + (v === u ? ' (tú)' : '') : 'Sin responsable'}</option>`).join('')}</select>
-      <span class="hint" id="resp-hint">Parte con el Evaluador de la Planilla o con tu usuario.</span></div>`;
+      <span class="hint en-icono" id="resp-hint">Parte con el Evaluador de la Planilla o con tu usuario.</span></div>`;
   }
   const rowInput = (list, it, k, label, cls, isNum, extra) =>
     `<input class="ci ${cls || ''} ${isNum ? 'num' : ''}" ${isNum ? 'type="number" step="any" inputmode="decimal" data-t="num"' : 'type="text"'} data-list="${list}" data-uid="${it.uid}" data-k="${k}" value="${esc(it[k] === null || it[k] === undefined ? '' : it[k])}" aria-label="${esc(label)}" ${extra || ''}>`;
@@ -1743,7 +1991,7 @@
       <div class="pl-cuerpo">${cuerpo}</div></details>`;
 
   // ---- Paso 1: datos del proyecto ------------------------------------------------
-  const resumenPrecio = (par) => `IVA ${nf(num(par.iva))} % · gastos generales ${nf(num(par.gastosGenerales))} % · imprevistos ${nf(num(par.imprevistos))} % · día-hombre ${dinero(num(par.tarifaN1))} / ${dinero(num(par.tarifaN2))} / ${dinero(num(par.tarifaN3))}`;
+  const resumenPrecio = (par) => `IVA ${nf(num(par.iva))} % · gastos generales ${S.aplicaGG(par) ? nf(num(par.gastosGenerales)) + ' %' : 'no se aplican'} · imprevistos ${S.aplicaImp(par) ? nf(num(par.imprevistos)) + ' %' : 'no se aplican'} · día-hombre ${dinero(num(par.tarifaN1))} / ${dinero(num(par.tarifaN2))} / ${dinero(num(par.tarifaN3))}`;
   const resumenMetas = (par) => `Margen objetivo ${nf(num(par.margenObjetivo))} % · mínimo ${nf(num(par.margenMinimo))} % · ${num(par.metaUtilidadDH) > 0 ? `meta ${dinero(num(par.metaUtilidadDH))} por día-hombre` : 'sin meta por día-hombre'}`;
   const resumenCatalogo = (p) => `${plural((p.catalogoOtros || []).length, 'referencia')} para agregar rápido en Costos · Otros`;
 
@@ -1753,15 +2001,23 @@
     const actual = S.categoriaDe(p);
     const c = S.infoCategoria(p);
     const hint = c ? c.desc + (p.categoria !== actual ? ' Según su ID.' : '') : 'Cómo se postula: dice si lleva ID de licitación y presupuesto del mandante.';
-    return `<div class="campo"><label for="f-categoria">Categoría</label>
+    return `<div class="campo"><label for="f-categoria">Categoría ${infoDe('categoria-hint')}</label>
       <select class="input" id="f-categoria" data-f="categoria" aria-describedby="categoria-hint">
         <option value="" ${actual ? '' : 'selected'}>Sin definir</option>${S.CATEGORIAS.map((x) => `<option value="${esc(x.nombre)}" ${x.nombre === actual ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select>
-      <span class="hint" id="categoria-hint">${esc(hint)}</span></div>`;
+      <span class="hint en-icono" id="categoria-hint">${esc(hint)}</span></div>`;
+  }
+  /* Tipo de proyecto (2026-11-05): mantenimiento, montaje, I+D+i… para el análisis de proyectos por tipo */
+  function campoTipoProyecto(p) {
+    const actual = S.tipoProyectoDe(p);
+    return `<div class="campo"><label for="f-tipoProyecto">Tipo de proyecto ${infoDe('tipo-hint')}</label>
+      <select class="input" id="f-tipoProyecto" data-f="tipoProyecto" aria-describedby="tipo-hint">
+        <option value="" ${actual ? '' : 'selected'}>Sin definir</option>${S.TIPOS_PROYECTO.map((x) => `<option ${x === actual ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+      <span class="hint en-icono" id="tipo-hint">Qué clase de trabajo es: agrupa el análisis de proyectos por tipo.</span></div>`;
   }
   /* Entregables para postular (2026-10-27): lo que piden las bases, opcional, plegado en una línea con su avance */
   function resumenEntregables(p) {
     const l = p.entregables || [];
-    if (!l.length) return 'Sin entregables · anota los anexos que piden las bases y márcalos a medida que estén listos';
+    if (!l.length) return 'Sin entregables';
     const listos = l.filter((e) => e.listo).length;
     const porTipo = S.TIPOS_ENTREGABLE.map((t) => [t, l.filter((e) => e.tipo === t).length]).filter(([, n]) => n).map(([t, n]) => plural(n, t.toLowerCase()));
     return `${listos === l.length ? 'Todos listos' : `${listos} de ${l.length} listos`} · ${porTipo.join(' · ')}`;
@@ -1814,8 +2070,7 @@
         </div>`;
     const ppto = num(par.presupuestoMaximo);
     const panelPresupuesto = S.conPresupuesto(p) ? `<section class="panel">
-          <h4 class="seccion-titulo">Presupuesto del mandante <span class="tn">(opcional)</span></h4>
-          <p class="panel-sub">Si lo conoces, la evaluación indica si la oferta cabe en él.</p>
+          <h4 class="seccion-titulo">Presupuesto del mandante <span class="tn">(opcional)</span> ${info('Si lo conoces, la evaluación indica si la oferta cabe en él.')}</h4>
           <div class="fila-campos">
             ${fInput('parametros.presupuestoMaximo', 'Presupuesto máximo', { type: 'num', prefix: simbolo(), placeholder: 'Sin informar' })}
             <div class="campo"><span class="label" id="lbl-iva-ppto">Se informa</span>
@@ -1852,14 +2107,15 @@
             ${fInput('titulo', 'Título del proyecto', { cls: 'ancho', placeholder: 'Ej.: Instalación de medidores de gas natural' })}
             ${fInput('cliente', 'Cliente / mandante')}
             ${campoCategoria(p)}
+            ${campoTipoProyecto(p)}
             ${S.conId(p) ? fInput('idLicitacion', (cat && cat.id) || 'ID de licitación', { opcional: true, placeholder: `Ej.: ${(cat && cat.ej) || '1234-56-LE26'}` }) : ''}
             ${fInput('ubicacion', 'Ubicación')}
             ${campoResponsable(p)}
             ${fInput('fecha', 'Fecha de formulación', { type: 'date' })}
-            <div class="campo"><label for="f-parametros.moneda">Moneda</label>
+            <div class="campo"><label for="f-parametros.moneda">Moneda ${infoDe('moneda-hint')}</label>
               <select class="input" id="f-parametros.moneda" data-f="parametros.moneda" aria-describedby="moneda-hint">${Object.keys(MONEDAS).map((m) => `<option value="${m}" ${monedaDe(p) === m ? 'selected' : ''}>${esc(MONEDAS[m].nombre)}</option>`).join('')}</select>
-              <span class="hint" id="moneda-hint">Todos los montos van en ella. Cambiarla no los convierte.</span></div>
-            ${fInput('codigo', 'Código', { hint: ' ', hintId: 'codigo-hint' })}
+              <span class="hint en-icono" id="moneda-hint">Todos los montos van en ella. Cambiarla no los convierte.</span></div>
+            ${fInput('codigo', 'Código', { hint: ' ', hintId: 'codigo-hint', hintIcono: true })}
             ${fInput('version', 'Versión', { type: 'num' })}
             <div class="campo ancho"><label for="f-descripcion">Descripción / alcance <span class="opc">(opcional)</span></label>
               <textarea class="textarea" id="f-descripcion" data-f="descripcion" rows="3">${esc(p.descripcion)}</textarea></div>
@@ -1869,7 +2125,7 @@
       <div class="col">
         ${panelPresupuesto}
         <div class="grupo-plegable">
-          <p class="grupo-plegable-t">Parámetros de este proyecto <span class="tn">· ya vienen con los valores habituales</span></p>
+          <p class="grupo-plegable-t">Parámetros de este proyecto ${info('Ya vienen con los valores habituales de QUEMPIN: cambia aquí solo lo de este proyecto.')}</p>
           ${plegable('f-precio', 'Estructura de precio y tarifas', resumenPrecio(par), cuerpoPrecio)}
           ${plegable('f-metas', 'Metas de evaluación', resumenMetas(par), cuerpoMetas)}
           ${plegable('f-catalogo', 'Catálogo de otros costos', resumenCatalogo(p), cuerpoCatalogo)}
@@ -1907,6 +2163,7 @@
             : propuesto && p.codigo === propuesto ? 'N° y nombre, como la carpeta de la oferta; puedes editarlo.'
               : `Al elegir la carpeta o completar desde la planilla queda «${propuesto || 'N°. Nombre'}»; puedes editarlo.`;
     el.style.color = dup ? 'var(--status-bad)' : '';
+    el.classList.toggle('err', !!dup);
   }
 
   // ---- Paso 2: partidas -----------------------------------------------------------
@@ -1914,6 +2171,7 @@
     const p = state.project;
     const nCot = cotizables(p).length;
     const hayBase = nCot < p.partidas.length;
+    const ggimp = nombreGGImp(p.parametros);
     const rows = p.partidas.map((it) => {
       const code = codP(it.uid);
       if (it.base) {
@@ -1937,7 +2195,7 @@
         <td data-label="Descripción">${rowInput('partidas', it, 'descripcion', `Descripción de ${code}`, 'desc', false, 'placeholder="Ej.: Instalación de medidor de 2&quot;"')}</td>
         <td data-label="Cantidad">${rowInput('partidas', it, 'cantidad', `Cantidad de ${code}`, 'w-sm', true)}</td>
         <td data-label="Unidad">${rowUnit('partidas', it, `unidad de ${code}`)}</td>
-        <td class="num calc" data-label="Costo directo"><span data-c="P:${it.uid}:cd" data-fmt="clp"></span>${hayBase ? `<div class="small muted">incluye <span data-c="P:${it.uid}:cuotaBase" data-fmt="clp"></span> de PB</div>` : ''}</td>
+        <td class="num calc" data-label="Costo directo"><span data-c="P:${it.uid}:cd" data-fmt="clp"></span>${hayBase ? `<div class="small muted">incluye <span data-c="P:${it.uid}:cuotaBase" data-fmt="clp"></span> de PB</div>` : ''}${ggimp ? `<div class="small muted">${lineaGGImp(it.uid, p.parametros)}</div>` : ''}</td>
         <td class="num calc" data-label="Utilidad"><span data-c="P:${it.uid}:utilidad" data-fmt="clp"></span><div class="small muted">${esc(uLabel)}</div></td>
         <td class="num calc strong" data-label="Precio neto" data-c="P:${it.uid}:precio" data-fmt="clp"></td>
         <td class="num calc" data-label="Precio unitario" data-c="P:${it.uid}:pu" data-fmt="clp"></td>
@@ -1945,7 +2203,7 @@
       </tr>`;
     }).join('');
     const ayuda = `<p>La <b>cantidad</b> es cuántas unidades tiene la partida (3 medidores, 120 m de cañería…). En el paso 3 cada costo se ingresa para <b>una</b> unidad y se multiplica por esta cantidad.</p>
-      <p>Las columnas sombreadas se calculan solas. <b>Precio neto</b> = costo directo + utilidad (la utilidad se define en el paso 4). <b>Precio unitario</b> = precio neto ÷ cantidad.</p>
+      <p>Las columnas sombreadas se calculan solas. <b>Precio neto</b> = costo directo + gastos generales e imprevistos (si se aplican) + utilidad (la utilidad se define en el paso 4). <b>Precio unitario</b> = precio neto ÷ cantidad.</p>
       <p>La <b>partida base</b> (PB) junta los costos comunes a todo el trabajo, como la instalación de faenas o los traslados. No va sola en la cotización: su costo directo se divide en partes iguales entre las demás partidas y se suma al de cada una antes de su utilidad. Sus costos se asocian a PB en el paso 3, como en cualquier partida.</p>`;
     return `${pasoHead('partidas', ayuda)}
       <div class="tbl-toolbar">
@@ -1991,25 +2249,114 @@
     const p = state.project;
     const cfg = DETALLE[key];
     const f = state.filtro[key];
+    const q = state.buscar[key] || '';
+    const o = state.orden[key] || '';
     return `<div class="tbl-toolbar">
       <div class="left">
         <button type="button" class="btn btn-primario btn-sm" data-act="add-row" data-list="${key}">${ICON.plus}Agregar ${cfg.singular}</button>
         ${key === 'otros' ? `<button type="button" class="btn btn-sm" data-menu="catalogo" data-align="left" aria-haspopup="menu" aria-expanded="false">Agregar desde catálogo${ICON.caret}</button>` : ''}
         ${key !== 'manoObra' && window.QPegar ? `<button type="button" class="btn btn-sm" data-act="pegar-filas" data-list="${key}" data-tip="<b>Pegar desde Excel</b>Filas copiadas de una planilla de formulación, de cualquier Excel o de la cotización del Cotizador Histórico: descripción, unidad, cantidad y costo unitario.">${ICON.sheet}Pegar desde Excel</button>` : ''}
+        <span id="pegar-copiados" class="pegar-copiados">${botonPegarCopiados()}</span>
       </div>
-      ${p.partidas.length > 1 ? `<div class="right">
-        <div class="filtro"><label for="filtro-${key}">Mostrar</label>
+      <div class="right">
+        <div class="buscar-costos">${ICON.search}<input type="search" id="buscar-${key}" data-buscar="${key}" class="${q ? 'is-set' : ''}" placeholder="Buscar" aria-label="Buscar ${cfg.titulo.toLowerCase()} por descripción o ID" value="${esc(q)}" autocomplete="off"></div>
+        <div class="filtro"><label for="orden-${key}">Ordenar</label>
+          <select id="orden-${key}" data-orden="${key}" class="${o ? 'is-set' : ''}">
+            ${ORDENES.map(([v, t]) => `<option value="${v}" ${o === v ? 'selected' : ''}>${t}</option>`).join('')}
+          </select></div>
+        ${p.partidas.length > 1 ? `<div class="filtro"><label for="filtro-${key}">Mostrar</label>
           <select id="filtro-${key}" data-filtro="${key}" class="${f ? 'is-set' : ''}">
             <option value="">Todas las partidas</option>
             ${p.partidas.map((pt) => `<option value="${pt.uid}" ${f === pt.uid ? 'selected' : ''}>${codP(pt.uid)} · ${esc(pt.descripcion || 'Sin descripción')}${pt.base ? ' (partida base)' : ''}</option>`).join('')}
             <option value="__none__" ${f === '__none__' ? 'selected' : ''}>Sin partida asociada</option>
-          </select></div>
-      </div>` : ''}
+          </select></div>` : ''}
+      </div>
     </div>`;
   }
+  const ORDENES = [['', 'Como se ingresaron'], ['mayor', 'Mayor a menor costo'], ['menor', 'Menor a mayor costo'], ['az', 'Alfabético (A → Z)']];
   function filtered(key) {
     const f = state.filtro[key];
     return state.project[key].filter((it) => !f || (f === '__none__' ? !partidasDe(it).some((u) => state.partIdx.has(u)) : partidasDe(it).includes(f)));
+  }
+  /* Filas que muestra la tabla (2026-11-10): las de la partida elegida, que calzan con el buscador
+     (descripción o ID, sin importar tildes ni mayúsculas), en el orden elegido. El ID (M1, E3…) no cambia
+     al ordenar. Con filtro o búsqueda, el total de abajo suma solo estas filas. */
+  const hayFiltro = (key) => !!(state.filtro[key] || String(state.buscar[key] || '').trim());
+  function visibles(key) {
+    const q = norm(String(state.buscar[key] || '').trim());
+    const sub = (it) => num((state.lineIdx.get(it.uid) || {}).subtotal);
+    let items = filtered(key);
+    if (q) items = items.filter((it) => norm(`${(state.lineIdx.get(it.uid) || {}).code || ''} ${it.descripcion || ''}`).includes(q));
+    const o = state.orden[key];
+    if (o === 'mayor') items = items.slice().sort((a, b) => sub(b) - sub(a));
+    else if (o === 'menor') items = items.slice().sort((a, b) => sub(a) - sub(b));
+    else if (o === 'az') {
+      // Las filas sin descripción van al final
+      const d = (it) => String(it.descripcion || '').trim();
+      items = items.slice().sort((a, b) => (!d(a) - !d(b)) || d(a).localeCompare(d(b), 'es', { sensitivity: 'base', numeric: true }));
+    }
+    return items;
+  }
+  /* Selección de varias filas (2026-11-12): una casilla en la columna ID de cada fila, «todas» en el
+     encabezado (marca las filas que se ven) y Mayús + clic marca el tramo desde la última casilla.
+     Solo cuentan las filas visibles: al filtrar o buscar, las ocultas salen de la selección. */
+  function selVisible(key, items) {
+    const set = state.sel[key];
+    const vis = new Set(items.map((it) => it.uid));
+    set.forEach((u) => { if (!vis.has(u)) set.delete(u); });
+    return set;
+  }
+  const casillaFila = (key, uid, code) => `<input type="checkbox" class="sel-casilla" data-sel="${key}" data-uid="${uid}" ${state.sel[key].has(uid) ? 'checked' : ''} aria-label="Seleccionar ${esc(code)}">`;
+  function thSeleccion(key, items) {
+    const n = state.sel[key].size;
+    return `<th class="th-id"><input type="checkbox" class="sel-casilla" data-sel-todo="${key}" ${items.length && n === items.length ? 'checked' : ''} ${items.length ? '' : 'disabled'} aria-label="Seleccionar todas las filas que se ven">ID</th>`;
+  }
+  function barraSeleccion(key) {
+    const n = state.sel[key].size;
+    return `<div class="sel-barra" id="sel-barra" ${n ? '' : 'hidden'} role="status">
+      <span class="sel-n">${n === 1 ? '1 fila seleccionada' : `${n} filas seleccionadas`}</span>
+      <button type="button" class="btn btn-sm" data-act="copiar-sel" data-list="${key}" data-tip="<b>Copiar</b>Para pegarlas en otro proyecto (o en este). Ctrl+C también.">${ICON.copy}Copiar</button>
+      <button type="button" class="btn btn-sm" data-menu="mover-sel" data-list="${key}" data-align="left" aria-haspopup="menu" aria-label="Mover a otra categoría">${ICON.enviar}Mover a…</button>
+      <button type="button" class="btn btn-sm btn-danger" data-act="del-sel" data-list="${key}">${ICON.trash}Eliminar</button>
+      <button type="button" class="btn btn-sm" data-act="sel-quitar" data-list="${key}">Quitar selección</button>
+    </div>`;
+  }
+  /* Pinta la selección sin volver a dibujar la tabla (no pierde el scroll ni el foco) */
+  function pintarSeleccion(key) {
+    const set = state.sel[key];
+    const casillas = $$(`#tab-body input[data-sel="${key}"]`);
+    casillas.forEach((c) => { c.checked = set.has(c.dataset.uid); const tr = c.closest('tr'); if (tr) tr.classList.toggle('sel', c.checked); });
+    const todo = $(`#tab-body input[data-sel-todo="${key}"]`);
+    if (todo) { todo.checked = !!casillas.length && set.size === casillas.length; todo.indeterminate = set.size > 0 && set.size < casillas.length; }
+    const b = $('#sel-barra');
+    if (b) {
+      b.hidden = !set.size;
+      b.querySelector('.sel-n').textContent = set.size === 1 ? '1 fila seleccionada' : `${set.size} filas seleccionadas`;
+    }
+  }
+  function marcarSeleccion(c, mayus) {
+    const key = c.dataset.selTodo || c.dataset.sel;
+    const set = state.sel[key];
+    if (!set) return;
+    const uids = $$(`#tab-body input[data-sel="${key}"]`).map((x) => x.dataset.uid);
+    if (c.dataset.selTodo) {
+      if (c.checked) uids.forEach((u) => set.add(u)); else set.clear();
+      state.selAncla = null;
+    } else {
+      const uid = c.dataset.uid;
+      const a = state.selAncla && state.selAncla.key === key ? uids.indexOf(state.selAncla.uid) : -1;
+      const b = uids.indexOf(uid);
+      // Mayús + clic: el tramo desde la última casilla queda como esta (marcado o no)
+      const tramo = mayus && a >= 0 && b >= 0 ? uids.slice(Math.min(a, b), Math.max(a, b) + 1) : [uid];
+      tramo.forEach((u) => { if (c.checked) set.add(u); else set.delete(u); });
+      state.selAncla = { key, uid };
+    }
+    pintarSeleccion(key);
+  }
+  /* Etiqueta del total de una tabla de costos: con filtro dice cuántas filas suma */
+  function etiquetaTotal(key, nombre) {
+    if (!hayFiltro(key)) return `Total ${nombre} del proyecto`;
+    return `Total ${nombre} filtrado <span class="muted">· ${visibles(key).length} de ${state.project[key].length}</span>`;
   }
   function sinPartidasNote() {
     return state.project.partidas.length ? '' :
@@ -2052,35 +2399,36 @@
 
   function viewDetalle(key) {
     const cfg = DETALLE[key];
-    const items = filtered(key);
+    const items = visibles(key);
+    const sel = selVisible(key, items);
     const larga = items.length > FILAS_TABLA_LARGA;
     const rows = items.map((it) => {
       const ln = state.lineIdx.get(it.uid);
       const code = ln ? ln.code : '';
-      return `<tr data-row="${it.uid}">
-        <td class="code">${code}</td>
+      return `<tr data-row="${it.uid}"${sel.has(it.uid) ? ' class="sel"' : ''}>
+        <td class="code">${casillaFila(key, it.uid, code)}${code}</td>
         <td data-label="Descripción">${rowInput(key, it, 'descripcion', `Descripción de ${code}`, 'desc', false, `placeholder="Descripción del ${cfg.singular}"`)}</td>
         <td data-label="Partida">${partidaPicker(key, it)}</td>
         <td class="tercio" data-label="Cantidad">${rowInput(key, it, 'cantidad', `Cantidad por unidad de partida de ${code}`, 'w-sm', true)}</td>
         <td class="tercio" data-label="Unidad">${rowUnit(key, it, `unidad de ${code}`)}</td>
-        <td class="tercio" data-label="Costo unitario"><div class="costo-ref">${rowInput(key, it, 'costoUnitario', `Costo unitario de ${code}`, 'w-md', true)}${botonPrecioRef(key, it, code)}</div></td>
+        <td class="tercio" data-label="Costo unitario"><div class="costo-ref">${rowInput(key, it, 'costoUnitario', `Costo unitario de ${code}`, 'w-md', true)}${botonPrecioRef(key, it, code)}${botonEnlace(key, it, code)}</div></td>
         <td class="num calc veces tercio" data-label="× Partida"><span>× <span data-c="L:${key}:${it.uid}:qtyPartida" data-fmt="num"></span></span></td>
         <td class="num calc strong dos-tercios" data-label="Subtotal" data-formula="${key}:${it.uid}" data-c="L:${key}:${it.uid}:subtotal" data-fmt="clp"></td>
         <td class="cell-actions">${btnFila(key, it.uid, code)}</td>
       </tr>`;
     }).join('');
     return `${pasoHead(key, ayudaCostos(key))}${costosSubnav()}${sinPartidasNote()}
-      ${filtroBar(key)}
+      ${filtroBar(key)}${barraSeleccion(key)}
       <div class="tabla-contenedor">
-        <table class="tbl tbl-apilable${larga ? ' tbl-larga' : ''}" style="min-width:980px">
-          ${larga ? colgroup([64, 0, 210, 120, 96, 170, 96, 130, 48]) : ''}
+        <table class="tbl tbl-apilable tbl-costos${larga ? ' tbl-larga' : ''}">
+          ${larga ? colgroup([88, 0, 170, 96, 96, 170, 80, 120, 48]) : ''}
           <thead><tr>
-            <th>ID</th><th>Descripción</th><th>Partida</th>
+            ${thSeleccion(key, items)}<th>Descripción</th><th>Partida</th>
             <th class="num">Cantidad<span class="th-sub">por unidad de partida</span></th><th>Unidad</th><th class="num">Costo unitario</th>
             <th class="num">× Partida<span class="th-sub">su cantidad</span></th><th class="num">Subtotal</th><th><span class="visualmente-oculto">Acciones</span></th>
           </tr></thead>
-          <tbody>${rows || `<tr class="empty-row"><td colspan="9">${state.filtro[key] ? 'No hay ítems con este filtro.' : `Sin ${cfg.titulo.toLowerCase()} todavía. <button type="button" class="link-btn" data-act="add-row" data-list="${key}">Agregar el primero</button>`}</td></tr>`}</tbody>
-          <tfoot><tr><td></td><td colspan="6"><span class="swatch ${cfg.cat}" style="vertical-align:-1px;margin-right:8px"></span>Total ${cfg.titulo.toLowerCase()} del proyecto</td><td class="num" data-label="Total" data-c="T:${cfg.total}" data-fmt="clp"></td><td></td></tr></tfoot>
+          <tbody>${rows || `<tr class="empty-row"><td colspan="9">${hayFiltro(key) ? 'No hay ítems con este filtro.' : `Sin ${cfg.titulo.toLowerCase()} todavía. <button type="button" class="link-btn" data-act="add-row" data-list="${key}">Agregar el primero</button>`}</td></tr>`}</tbody>
+          <tfoot><tr><td></td><td colspan="6"><span class="swatch ${cfg.cat}" style="vertical-align:-1px;margin-right:8px"></span>${etiquetaTotal(key, cfg.titulo.toLowerCase())}</td><td class="num" data-label="Total" data-c="${hayFiltro(key) ? `F:${key}:subtotal` : `T:${cfg.total}`}" data-fmt="clp"></td><td></td></tr></tfoot>
         </table>
       </div>`;
   }
@@ -2089,14 +2437,15 @@
   function viewManoObra() {
     const key = 'manoObra';
     const par = state.project.parametros;
-    const items = filtered(key);
+    const items = visibles(key);
+    const sel = selVisible(key, items);
     const larga = items.length > FILAS_TABLA_LARGA;
     const rows = items.map((it) => {
       const ln = state.lineIdx.get(it.uid);
       const code = ln ? ln.code : '';
       const lv = (n) => `<td class="lvl" data-label="Nivel ${n} · personas × días"><div class="pxd">${rowInput(key, it, `n${n}p`, `Personas del nivel ${n} en ${code}`, 'w-xxs', true)}<span class="por" aria-hidden="true">×</span>${rowInput(key, it, `n${n}d`, `Días del nivel ${n} en ${code}`, 'w-xxs', true)}</div></td>`;
-      return `<tr data-row="${it.uid}">
-        <td class="code">${code}</td>
+      return `<tr data-row="${it.uid}"${sel.has(it.uid) ? ' class="sel"' : ''}>
+        <td class="code">${casillaFila(key, it.uid, code)}${code}</td>
         <td data-label="Tarea">${rowInput(key, it, 'descripcion', `Tarea ${code}`, 'desc', false, 'placeholder="Descripción de la tarea"')}</td>
         <td data-label="Partida">${partidaPicker(key, it)}</td>
         ${lv(1)}${lv(2)}${lv(3)}
@@ -2111,15 +2460,16 @@
       <p>Tarifas por día-hombre: nivel 1 ${dinero(num(par.tarifaN1))} · nivel 2 ${dinero(num(par.tarifaN2))} · nivel 3 ${dinero(num(par.tarifaN3))}.
         <button type="button" class="link-btn" data-act="tab" data-tab="ficha" data-focus="tarifas">Cambiar las tarifas</button></p>`;
     return `${pasoHead(key, ayuda)}${costosSubnav()}${sinPartidasNote()}
-      ${filtroBar(key)}
+      ${filtroBar(key)}${barraSeleccion(key)}
       <div class="tabla-contenedor">
-        <table class="tbl mo tbl-apilable${larga ? ' tbl-larga' : ''}" style="min-width:1000px">
-          ${larga ? colgroup([64, 0, 210, 140, 140, 140, 120, 130, 48]) : ''}
-          <thead><tr><th>ID</th><th>Tarea</th><th>Partida</th>${nivel(1, par.tarifaN1)}${nivel(2, par.tarifaN2)}${nivel(3, par.tarifaN3)}
+        <table class="tbl mo tbl-apilable tbl-costos${larga ? ' tbl-larga' : ''}">
+          ${larga ? colgroup([88, 0, 160, 116, 116, 116, 100, 120, 48]) : ''}
+          <thead><tr>${thSeleccion(key, items)}<th>Tarea</th><th>Partida</th>${nivel(1, par.tarifaN1)}${nivel(2, par.tarifaN2)}${nivel(3, par.tarifaN3)}
             <th class="num">Días-hombre</th><th class="num">Subtotal</th><th><span class="visualmente-oculto">Acciones</span></th></tr></thead>
-          <tbody>${rows || `<tr class="empty-row"><td colspan="9">${state.filtro[key] ? 'No hay tareas con este filtro.' : 'Sin tareas de mano de obra todavía. <button type="button" class="link-btn" data-act="add-row" data-list="manoObra">Agregar la primera</button>'}</td></tr>`}</tbody>
-          <tfoot><tr><td></td><td colspan="5"><span class="swatch cat-mo" style="vertical-align:-1px;margin-right:8px"></span>Total mano de obra · costo promedio por día-hombre: <span data-c="K:costoMODH" data-fmt="clp"></span></td>
-            <td class="num" data-label="Días-hombre" data-c="T:dh" data-fmt="num"></td><td class="num" data-label="Total" data-c="T:mo" data-fmt="clp"></td><td></td></tr></tfoot>
+          <tbody>${rows || `<tr class="empty-row"><td colspan="9">${hayFiltro(key) ? 'No hay tareas con este filtro.' : 'Sin tareas de mano de obra todavía. <button type="button" class="link-btn" data-act="add-row" data-list="manoObra">Agregar la primera</button>'}</td></tr>`}</tbody>
+          <tfoot><tr><td></td><td colspan="5"><span class="swatch cat-mo" style="vertical-align:-1px;margin-right:8px"></span>${hayFiltro(key) ? etiquetaTotal(key, 'mano de obra')
+            : 'Total mano de obra · costo promedio por día-hombre: <span data-c="K:costoMODH" data-fmt="clp"></span>'}</td>
+            <td class="num" data-label="Días-hombre" data-c="${hayFiltro(key) ? 'F:manoObra:dh' : 'T:dh'}" data-fmt="num"></td><td class="num" data-label="Total" data-c="${hayFiltro(key) ? 'F:manoObra:subtotal' : 'T:mo'}" data-fmt="clp"></td><td></td></tr></tfoot>
         </table>
       </div>`;
   }
@@ -2156,6 +2506,7 @@
     // La partida base no lleva utilidad propia: su costo ya está en el costo directo de cada partida
     const pb = p.partidas.find((it) => it.base);
     const nCot = cotizables(p).length;
+    const ggimp = nombreGGImp(p.parametros);
     const utilRows = cotizables(p).map((it) => {
       const code = codP(it.uid);
       const tipo = it.utilidadTipo === 'monto' || it.utilidadTipo === 'final' ? it.utilidadTipo : 'pct';
@@ -2163,7 +2514,7 @@
       const lblValor = { pct: `Utilidad de ${code} en % de recargo`, monto: `Utilidad de ${code} en ${mon}`, final: `Valor final de ${code} en ${mon} (precio neto de la partida)` }[tipo];
       return `<tr data-row="${it.uid}">
         <td><div class="pnom"><span class="pcode">${code}</span><div style="min-width:0"><div class="t">${esc(it.descripcion || 'Partida sin descripción')}</div>
-          <div class="s">${esc(nf(num(it.cantidad)))} ${esc(it.unidad || '')} · costo directo <span data-c="P:${it.uid}:cd" data-fmt="clp"></span>${pb ? ` (incluye <span data-c="P:${it.uid}:cuotaBase" data-fmt="clp"></span> de PB)` : ''}</div></div></div></td>
+          <div class="s">${esc(nf(num(it.cantidad)))} ${esc(it.unidad || '')} · costo directo <span data-c="P:${it.uid}:cd" data-fmt="clp"></span>${pb ? ` (incluye <span data-c="P:${it.uid}:cuotaBase" data-fmt="clp"></span> de PB)` : ''}${ggimp ? ` ${lineaGGImp(it.uid, p.parametros)}` : ''}</div></div></div></td>
         <td data-label="Utilidad"><div class="util-edit">
           ${seg(`ut-${it.uid}`, [
             { v: 'pct', l: '%', checked: tipo === 'pct', tip: '<b>% de recargo</b>Sobre el costo de la partida.' },
@@ -2203,6 +2554,11 @@
                   <button type="button" class="btn btn-sm" id="util-undo" data-act="util-deshacer" aria-disabled="true">${ICON.restore}Deshacer</button>
                 </span>
               </div>
+              <div class="util-gg" role="group" aria-label="Gastos generales e imprevistos que se aplican">
+                ${[['aplicaGG', 'gastosGenerales', 'Aplicar gastos generales', S.aplicaGG(p.parametros)], ['aplicaImp', 'imprevistos', 'Aplicar imprevistos', S.aplicaImp(p.parametros)]].map(([k, campo, txt, on]) =>
+                  `<label class="check-l"><input type="checkbox" data-f="parametros.${k}" data-t="bool" ${on ? 'checked' : ''}> ${txt} <span class="muted">(${nf(num(p.parametros[campo]))} % del costo directo)</span></label>`).join('')}
+                ${info('Desmarcada, el % queda guardado en Datos del proyecto pero no se suma al costo.')}
+              </div>
               <table class="tbl util-tbl tbl-apilable">
                 <thead><tr><th>Partida</th><th>Utilidad<span class="th-sub">% de recargo, ${simbolo()} fijo o valor final</span></th><th class="num">Utilidad en&nbsp;${simbolo()}</th><th class="num">Margen</th></tr></thead>
                 <tbody>${utilRows || '<tr class="empty-row"><td colspan="4">Aún no hay partidas. <button type="button" class="link-btn" data-act="tab" data-tab="partidas">Crear la primera partida</button></td></tr>'}</tbody>
@@ -2241,7 +2597,7 @@
       </section>
 
       <section class="section" id="sensibilidad">
-        <div class="section-head"><h4 class="seccion-titulo">Riesgo: ¿cuánto sobrecosto resiste la oferta?</h4><p>Simula alzas de costo manteniendo el precio ofertado.</p></div>
+        <div class="section-head"><h4 class="seccion-titulo">Riesgo: ¿cuánto sobrecosto resiste la oferta? ${info('Simula alzas de costo manteniendo el precio ofertado.')}</h4></div>
         <div id="res-kpis-riesgo" class="kpi-grid"></div>
         <div class="calc-layout parejo" style="margin-top:12px">
           <div class="panel">
@@ -2346,7 +2702,7 @@
     const r = state.result;
     const t = r.totals, k = r.kpis, st = r.status;
     const par = state.project.parametros;
-    const hasGG = t.gg > 0 || t.imp > 0 || num(par.gastosGenerales) > 0 || num(par.imprevistos) > 0;
+    const hasGG = t.gg > 0 || t.imp > 0 || S.pctGG(par) > 0 || S.pctImp(par) > 0;
     const mObj = num(par.margenObjetivo) / 100, mMin = num(par.margenMinimo) / 100;
     const meta = num(par.metaUtilidadDH);
     const pctShort = (x) => pct(x).replace(',0 ', ' ');
@@ -2379,7 +2735,7 @@
     const op = (c) => `<span class="eq-op" aria-hidden="true">${c}</span>`;
     put('res-top', [
       eqCard('', 'Costo directo', dinero(t.cd), 'Materiales, equipos, mano de obra y otros', KP.byKey.cd.queMide),
-      hasGG ? op('+') + eqCard('', 'Gastos generales e imprevistos', dinero(t.gg + t.imp), `${nf(num(par.gastosGenerales))} % + ${nf(num(par.imprevistos))} % del costo directo`, KP.byKey.costoTotal.queMide) : '',
+      hasGG ? op('+') + eqCard('', 'Gastos generales e imprevistos', dinero(t.gg + t.imp), `${nf(S.pctGG(par))} % + ${nf(S.pctImp(par))} % del costo directo`, KP.byKey.costoTotal.queMide) : '',
       op('+'), eqCard('util', 'Utilidad', dinero(t.utilidad), `Recargo de ${pct(k.markup)} sobre el costo${hasGG ? ' total' : ''}`, KP.byKey.utilidad.queMide),
       op('='), eqCard('hero', 'Precio de venta neto', dinero(t.precioNeto), 'Sin IVA: el monto a ofertar', KP.byKey.precioNeto.queMide)
     ].join(''));
@@ -2397,7 +2753,7 @@
     put('meta-margen', [CHIP_TXT.margen[st.margen] || 'Sin datos', `objetivo ${pctShort(mObj)}`, `mínimo ${pctShort(mMin)}`].map((x) => `<span>${esc(x)}</span>`).join(' · '));
     put('res-eval', sinPpto ? `<p class="hint-linea">${esc(sinPpto)}: no hay un presupuesto del mandante con que comparar la oferta.</p>`
       : k.competitividad === null
-      ? `<p class="hint-linea">Sin presupuesto del mandante: ${linkDatos('agrégalo en Datos del proyecto')} para saber si la oferta cabe.</p>`
+      ? `<p class="hint-linea">Sin presupuesto del mandante · ${linkDatos('Agregarlo')} ${info('Con el presupuesto del mandante, la evaluación dice si la oferta cabe.')}</p>`
       : `<div class="eval-item s-${st.competitividad}"><div class="eval-top"><span class="eval-n">Frente al presupuesto del mandante</span>${chip(st.competitividad, 'competitividad')}</div>
           <div class="eval-v">${pct(k.competitividad)}<span class="eval-sub">de ${dinero(k.presupuesto)}${par.presupuestoIncluyeIva ? ' (con IVA)' : ''}</span></div>${medComp()}</div>`);
 
@@ -2473,14 +2829,14 @@
     };
     const compRead = sinPpto ? `${esc(sinPpto)}: no hay un presupuesto con que competir.`
       : k.competitividad === null
-      ? `Ingresa el presupuesto máximo del mandante en ${linkDatos('Datos del proyecto')} para evaluar la oferta.`
-      : `La oferta ${par.presupuestoIncluyeIva ? 'con IVA' : 'neta'} (${dinero(k.precioComparable)}) equivale al ${pct(k.competitividad)} del presupuesto de ${dinero(k.presupuesto)}.`;
+      ? `Sin presupuesto · ${linkDatos('Agregarlo')}`
+      : `Oferta ${par.presupuestoIncluyeIva ? 'con IVA' : 'neta'} ${dinero(k.precioComparable)} de ${dinero(k.presupuesto)}`;
     put('res-kpis', [
       kpiCard('margen', pct(k.margen), '', 'margen',
-        ok(k.margen) ? `De cada $100 vendidos quedan $${fNum.format(Math.round(k.margen * 1000) / 10)} de utilidad: un recargo de ${pct(k.markup)} sobre el costo.` : 'Sin ventas aún.',
+        ok(k.margen) ? `Recargo de ${pct(k.markup)} sobre el costo` : 'Sin ventas aún.',
         ok(k.margen) ? medMargen() : ''),
       kpiCard('rentDH', dinero(k.rentDH), 'por día-hombre', 'rentDH',
-        ok(k.rentDH) ? `${nf(k.dh)} días-hombre en total; venta por día-hombre ${dinero(k.ventaDH)}.${meta > 0 ? ` Meta: ${dinero(meta)}.` : ` Define una meta en ${linkDatos('Datos del proyecto')} para activar el semáforo.`}` : 'No hay días-hombre registrados.',
+        ok(k.rentDH) ? `${nf(k.dh)} días-hombre · venta ${dinero(k.ventaDH)} por día-hombre${meta > 0 ? ` · meta ${dinero(meta)}` : ` · ${linkDatos('Definir meta')}`}` : 'No hay días-hombre registrados.',
         ok(k.rentDH) && meta > 0 ? medidor({ v: k.rentDH, max: Math.max(meta * 1.5, k.rentDH * 1.1), fill: st.rentDH, fmt: (x) => dinero(x), label: 'Utilidad por día-hombre frente a la meta',
           ticks: [{ at: meta * 0.8, dash: true, tip: `80 % de la meta: ${dinero(meta * 0.8)}` }, { at: meta, show: true, tip: `Meta ${dinero(meta)}` }] }) : ''),
       kpiCard('competitividad', k.competitividad === null ? '—' : pct(k.competitividad), k.competitividad === null ? '' : 'del presupuesto', 'competitividad', compRead,
@@ -2488,9 +2844,9 @@
     ].join(''));
     put('res-kpis-riesgo', [
       kpiCard('holguraMO', pct(k.holguraMO), '', 'holguraMO',
-        ok(k.holguraMO) ? `Si la mano de obra cuesta más de ${pct(k.holguraMO)} sobre lo presupuestado, el proyecto pierde dinero.` : 'No hay costo de mano de obra.'),
+        ok(k.holguraMO) ? 'Alza de la mano de obra que resiste sin perder dinero' : 'No hay costo de mano de obra.'),
       kpiCard('incidenciaMO', pct(k.incidenciaMO), 'del precio', 'incidenciaMO',
-        ok(k.incidenciaMO) ? `La mano de obra es ${pct(k.incidenciaMO)} del precio y ${pct(t.cd ? t.mo / t.cd : null)} del costo directo: un atraso pesa en la utilidad.` : '—',
+        ok(k.incidenciaMO) ? `${pct(t.cd ? t.mo / t.cd : null)} del costo directo` : '—',
         ok(k.incidenciaMO) ? `<div class="stack barra-kpi" role="img" aria-label="Peso de la mano de obra en el precio">${k.incidenciaMO > 0 ? `<div class="seg cat-mo" style="flex:${k.incidenciaMO} 1 0"></div>` : ''}<div class="seg resto" style="flex:${Math.max(0, 1 - k.incidenciaMO)} 1 0"></div></div>` : '')
     ].join(''));
 
@@ -2540,25 +2896,33 @@
       </div>`;
     }).join('') : '<p class="small muted" style="margin:0">Agrega partidas con costos para comparar su precio.</p>');
 
-    // Detalle por partida (con análisis de precio unitario)
+    // Detalle por partida (con análisis de precio unitario). Con gastos generales o imprevistos, su columna: sin ella,
+    // costo directo + utilidad no daba el precio neto. La utilidad por día-hombre de cada partida (observación del
+    // equipo, 2026-11-04), con el semáforo de la meta del proyecto; «—» en una partida sin mano de obra.
+    const nomGG = nombreGGImp(par);
+    const nCols = 14 + (nomGG ? 1 : 0);
+    const semDH = (v) => (!ok(v) ? 'na' : !(meta > 0) ? 'info' : v >= meta ? 'ok' : v >= meta * 0.8 ? 'warn' : 'bad');
+    const celdaDH = (v) => `<td class="num">${ok(v) ? `<span class="dot ${semDH(v)}" aria-hidden="true"></span>${dinero(v)}` : '—'}</td>`;
     const rowsP = r.partidas.map((pt) => {
       const open = state.apuOpen.has(pt.uid) || state.imprimir;
-      const apu = open ? `<tr class="apu-row"><td colspan="13"><div class="apu-panel">${apuTable(pt)}</div></td></tr>` : '';
+      const apu = open ? `<tr class="apu-row"><td colspan="${nCols}"><div class="apu-panel">${apuTable(pt)}</div></td></tr>` : '';
       return `<tr>
         <td><button type="button" class="apu-toggle" data-act="apu" data-uid="${pt.uid}" aria-expanded="${open}" aria-label="Ver el análisis de precio unitario de ${pt.code}">${ICON.chevR}</button></td>
         <td class="code">${pt.code}</td><td>${esc(pt.descripcion || '—')}</td><td class="num">${nf(pt.cantidad)} ${esc(pt.unidad)}</td>
         <td class="num">${dinero(pt.mat)}</td><td class="num">${dinero(pt.eq)}</td><td class="num">${dinero(pt.mo)}</td><td class="num">${dinero(pt.otros)}</td>
-        <td class="num"><b>${dinero(pt.cd)}</b></td><td class="num">${dinero(pt.utilidad)}</td><td class="num"><b>${dinero(pt.precio)}</b></td>
+        <td class="num"><b>${dinero(pt.cd)}</b></td>${nomGG ? `<td class="num">${dinero(pt.ggimp)}</td>` : ''}<td class="num">${dinero(pt.utilidad)}</td>${celdaDH(pt.dh > 0 ? pt.utilidad / pt.dh : null)}<td class="num"><b>${dinero(pt.precio)}</b></td>
         <td class="num">${dinero(pt.pu)}</td><td class="num">${pct(pt.pctPrecio)}</td>
       </tr>${apu}`;
     }).join('');
-    const th = (c, l) => `<th class="num"><span class="swatch ${c}" style="width:9px;height:9px;margin-right:5px;vertical-align:0"></span>${l}</th>`;
-    put('res-partidas', `<div class="tabla-contenedor"><table class="tbl" style="min-width:1060px">
+    // El cuadro de color va pegado a la primera palabra: el encabezado se parte en las demás
+    const th = (c, l) => { const [w, ...rest] = l.split(' '); return `<th class="num"><span class="nw"><span class="swatch ${c}" style="width:9px;height:9px;margin-right:5px;vertical-align:0"></span>${w}</span>${rest.length ? ' ' + rest.join(' ') : ''}</th>`; };
+    const thGG = !nomGG ? '' : th('cat-gg', nomGG === 'gastos generales e imprevistos' ? 'Gastos generales<span class="th-sub">e imprevistos</span>' : nomGG.charAt(0).toUpperCase() + nomGG.slice(1));
+    put('res-partidas', `<div class="tabla-contenedor"><table class="tbl tbl-desglose" style="min-width:1060px">
       <thead><tr><th><span class="visualmente-oculto">Desplegar</span></th><th>ID</th><th>Partida</th><th class="num">Cantidad</th>${th('cat-mat', 'Materiales')}${th('cat-eq', 'Equipos')}${th('cat-mo', 'Mano de obra')}${th('cat-otros', 'Otros')}
-        <th class="num">Costo directo</th>${th('cat-util', 'Utilidad')}<th class="num">Precio neto</th><th class="num">Precio unitario</th><th class="num">% del precio</th></tr></thead>
-      <tbody>${rowsP || '<tr class="empty-row"><td colspan="13">Sin partidas.</td></tr>'}</tbody>
+        <th class="num">Costo directo</th>${thGG}${th('cat-util', 'Utilidad')}<th class="num">Utilidad<span class="th-sub">por día-hombre</span></th><th class="num">Precio neto</th><th class="num">Precio unitario</th><th class="num">% del precio</th></tr></thead>
+      <tbody>${rowsP || `<tr class="empty-row"><td colspan="${nCols}">Sin partidas.</td></tr>`}</tbody>
       <tfoot><tr><td></td><td></td><td colspan="2">Total</td><td class="num">${dinero(t.mat)}</td><td class="num">${dinero(t.eq)}</td><td class="num">${dinero(t.mo)}</td><td class="num">${dinero(t.otros)}</td>
-        <td class="num">${dinero(t.cd)}</td><td class="num">${dinero(t.utilidad)}</td><td class="num">${dinero(t.precioNeto)}</td><td></td><td class="num">${t.precioNeto ? '100,0 %' : '—'}</td></tr></tfoot>
+        <td class="num">${dinero(t.cd)}</td>${nomGG ? `<td class="num">${dinero(t.gg + t.imp)}</td>` : ''}<td class="num">${dinero(t.utilidad)}</td>${celdaDH(k.rentDH)}<td class="num">${dinero(t.precioNeto)}</td><td></td><td class="num">${t.precioNeto ? '100,0 %' : '—'}</td></tr></tfoot>
     </table></div>${r.base && r.base.partes ? `<p class="hint-linea">Los costos de cada partida incluyen su parte de la partida base PB «${esc(r.base.descripcion || 'Partida base')}»: ${dinero(r.base.cd)} ÷ ${r.base.partes} = ${dinero(r.base.cuota)} por partida.</p>` : ''}`);
 
   }
@@ -2668,6 +3032,163 @@
     return el.value;
   }
   function findItem(list, uid) { return state.project[list].find((x) => x.uid === uid); }
+
+  /* Mover filas de costo a otra categoría (pedido del usuario, 2026-11-26). Materiales, equipos y
+     otros tienen las mismas columnas: la fila pasa tal cual. La mano de obra se cuenta en personas y
+     días: al salir de ella, su costo por unidad de partida queda como costo unitario (cantidad 1); al
+     entrar, conserva descripción y partida, y las personas y días quedan por completar. */
+  const MO_CAMPOS = ['n1p', 'n1d', 'n2p', 'n2d', 'n3p', 'n3d'];
+  function costoMOUnitario(p, it) {
+    const par = p.parametros || {};
+    const t = [num(par.tarifaN1), num(par.tarifaN2), num(par.tarifaN3)];
+    return num(it.n1p) * num(it.n1d) * t[0] + num(it.n2p) * num(it.n2d) * t[1] + num(it.n3p) * num(it.n3d) * t[2];
+  }
+  function convertirFila(p, it, desde, hacia) {
+    const c = Object.assign({}, it);
+    if (Array.isArray(c.partidas)) c.partidas = c.partidas.slice();
+    if (desde === 'manoObra' && hacia !== 'manoObra') {
+      const costo = costoMOUnitario(p, it);
+      MO_CAMPOS.forEach((k) => delete c[k]);
+      Object.assign(c, { unidad: S.UNIDAD_DEFECTO, cantidad: 1, costoUnitario: Math.round(costo * 100) / 100 });
+    } else if (hacia === 'manoObra' && desde !== 'manoObra') {
+      ['unidad', 'cantidad', 'costoUnitario', 'enlace'].forEach((k) => delete c[k]);
+      MO_CAMPOS.forEach((k) => { c[k] = 0; });
+    }
+    return c;
+  }
+  async function moverACategoria(desde, uids, hacia) {
+    const p = state.project;
+    if (!DETALLE[desde] || !DETALLE[hacia] || desde === hacia) return;
+    const set = new Set(uids);
+    const filas = p[desde].filter((x) => set.has(x.uid));
+    if (!filas.length) return;
+    // A mano de obra no pasa el costo unitario: se avisa antes si alguna fila lo tiene
+    if (hacia === 'manoObra' && filas.some((x) => num(x.costoUnitario) > 0)) {
+      const v = await ask({
+        title: 'Mover a Mano de obra',
+        body: `<p>La mano de obra se calcula con personas y días por nivel. El costo unitario ${filas.length === 1 ? 'de la fila no pasa' : 'de las filas no pasa'}: queda${filas.length === 1 ? '' : 'n'} con la descripción y la partida, para completar personas y días. Ctrl+Z lo deshace.</p>`,
+        buttons: [{ label: 'Cancelar', left: true }, { label: 'Mover', value: 'si' }]
+      });
+      if (v !== 'si') return;
+    }
+    const nuevas = filas.map((x) => convertirFila(p, x, desde, hacia));
+    p[desde] = p[desde].filter((x) => !set.has(x.uid));
+    p[hacia] = p[hacia].concat(nuevas);
+    if (state.sel[desde]) uids.forEach((u) => state.sel[desde].delete(u));
+    recalc(); renderTab(); scheduleSave();
+    const codigos = nuevas.map((x) => (state.lineIdx.get(x.uid) || {}).code).filter(Boolean);
+    const n = nuevas.length;
+    toast(`${n === 1 ? 'Movida' : `${n} filas movidas`} a ${DETALLE[hacia].titulo}${codigos.length ? ` (${codigos.slice(0, 4).join(', ')}${codigos.length > 4 ? '…' : ''})` : ''}. Ctrl+Z lo deshace.`, false, 4000);
+  }
+  function itemsMover(desde, extra) {
+    return COSTOS.filter((k) => k !== desde).map((k) => Object.assign({
+      icon: ICON.enviar, title: DETALLE[k].titulo, act: 'mover-cat', list: desde, to: k,
+      desc: k === 'manoObra' ? 'Queda por completar personas y días' : desde === 'manoObra' ? 'Su costo pasa como costo unitario' : ''
+    }, extra));
+  }
+
+  /* Copiar costos y pegarlos en otro proyecto (pedido del usuario, 2026-11-26). Lo copiado queda en este
+     navegador (clave propia del Formulador), así sirve en otro proyecto y en otra pestaña. Cada fila lleva
+     el nombre de su partida: al pegar, por omisión, va a la partida que se llama igual en el destino. */
+  const CLAVE_COPIADOS = 'quempin_fp_costos_copiados';
+  function leerCopiados() {
+    try {
+      const c = JSON.parse(localStorage.getItem(CLAVE_COPIADOS) || 'null');
+      return c && DETALLE[c.list] && Array.isArray(c.filas) && c.filas.length ? c : null;
+    } catch (e) { return null; }
+  }
+  function copiarCostos(list, uids) {
+    const p = state.project;
+    if (!p || !DETALLE[list]) return;
+    const set = new Set(uids);
+    const filas = p[list].filter((x) => set.has(x.uid));
+    if (!filas.length) return;
+    const nombre = (u) => { const pt = p.partidas.find((x) => x.uid === u); return pt ? pt.descripcion || '' : ''; };
+    const datos = {
+      v: 1, list, fecha: new Date().toISOString(),
+      origen: { uid: p.uid, codigo: p.codigo || '', version: p.version, titulo: p.titulo || '' },
+      filas: filas.map((x) => {
+        const c = JSON.parse(JSON.stringify(x));
+        delete c.uid;
+        c._partidas = partidasDe(x).map(nombre);
+        delete c.partida; delete c.partidas;
+        return c;
+      })
+    };
+    try { localStorage.setItem(CLAVE_COPIADOS, JSON.stringify(datos)); } catch (e) { toast('No se pudo copiar: el navegador no tiene espacio.', true); return; }
+    pintarPegarCopiados();
+    const n = filas.length;
+    toast(`${n === 1 ? 'Copiada 1 fila' : `Copiadas ${n} filas`} de ${DETALLE[list].titulo.toLowerCase()}. Abre otro proyecto y usa «Pegar ${n} copiad${n === 1 ? 'a' : 'as'}» o Ctrl+V.`, false, 4500);
+  }
+  function botonPegarCopiados() {
+    const c = leerCopiados();
+    if (!c || !state.project) return '';
+    const n = c.filas.length;
+    const que = DETALLE[c.list].titulo.toLowerCase();
+    const de = c.origen.uid === state.project.uid ? 'este proyecto' : `${c.origen.codigo || 'otro proyecto'}${c.origen.version ? ` v${c.origen.version}` : ''}`;
+    return `<button type="button" class="btn btn-sm" data-act="pegar-copiados" data-tip="<b>Pegar lo copiado</b>${n} de ${esc(que)}, copiad${n === 1 ? 'a' : 'as'} de ${esc(de)}. Ctrl+V también.">${ICON.copy}Pegar ${n} ${n === 1 ? 'copiada' : 'copiadas'}${state.tab !== c.list ? ` (${esc(que)})` : ''}</button>`;
+  }
+  /* Repinta solo el botón (otra pestaña copió algo): no redibuja la tabla ni quita el foco */
+  function pintarPegarCopiados() {
+    const span = $('#pegar-copiados');
+    if (span) span.innerHTML = botonPegarCopiados();
+  }
+  window.addEventListener('storage', (e) => { if (e.key === CLAVE_COPIADOS) pintarPegarCopiados(); });
+
+  async function pegarCopiados() {
+    const p = state.project;
+    const c = leerCopiados();
+    if (!p || !c) return;
+    const list = c.list;
+    const cfg = DETALLE[list];
+    if (state.tab !== list) goTab(list);
+    const porNombre = new Map();
+    p.partidas.forEach((pt) => { const k = norm(pt.descripcion).trim(); if (k && !porNombre.has(k)) porNombre.set(k, pt.uid); });
+    const destino = (nombres) => (nombres || []).map((s) => porNombre.get(norm(s).trim())).filter(Boolean);
+    const calzan = c.filas.filter((x) => destino(x._partidas).length).length;
+    const f = state.filtro[list];
+    const porOmision = f && f !== '__none__' ? f : '__origen__';
+    const muestra = c.filas.slice(0, 8);
+    const de = c.origen.uid === p.uid ? 'este mismo proyecto' : [c.origen.codigo, c.origen.titulo].filter(Boolean).join(' · ') || 'otro proyecto';
+    const v = await ask({
+      title: `Pegar ${c.filas.length === 1 ? '1 fila' : `${c.filas.length} filas`} en ${cfg.titulo.toLowerCase()}`,
+      wide: true,
+      body: `<p class="pg-origen">Copiadas de <b>${esc(de)}</b>.</p>
+        <div class="campo"><label for="pc-partida">Partida ${info('Por omisión, cada fila va a la partida de este proyecto que se llama igual que la de origen. Las que no calzan quedan sin partida, para elegirla después.')}</label>
+          <select class="select" id="pc-partida">
+            <option value="__origen__" ${porOmision === '__origen__' ? 'selected' : ''}>La que se llama igual que la de origen (${calzan} de ${c.filas.length} calzan)</option>
+            ${p.partidas.map((pt) => `<option value="${pt.uid}" ${pt.uid === porOmision ? 'selected' : ''}>${codP(pt.uid)} · ${esc(pt.descripcion || 'Sin descripción')}</option>`).join('')}
+            <option value="">Sin partida (elegirla después)</option>
+          </select></div>
+        <div class="tabla-contenedor"><table class="tbl pg-tabla"><thead><tr><th>Descripción</th><th>Partida de origen</th></tr></thead>
+        <tbody>${muestra.map((x) => `<tr><td>${esc(x.descripcion || 'Sin descripción')}</td><td>${esc((x._partidas || []).join(' + ') || '—')}</td></tr>`).join('')}</tbody></table></div>
+        ${c.filas.length > muestra.length ? `<p class="hint">…y ${plural(c.filas.length - muestra.length, 'fila')} más.</p>` : ''}`,
+      buttons: [{ label: 'Olvidar lo copiado', value: 'olvidar', left: true }, { label: 'Cancelar' }, { label: 'Pegar', value: 'ok', primary: true }]
+    });
+    if (v === 'olvidar') {
+      try { localStorage.removeItem(CLAVE_COPIADOS); } catch (e) { /* sin acceso: no hay nada que olvidar */ }
+      pintarPegarCopiados();
+      toast('Listo: ya no hay costos copiados.');
+      return;
+    }
+    if (v !== 'ok') return;
+    const elegida = $('#pc-partida') ? $('#pc-partida').value : porOmision;
+    const nuevas = c.filas.map((x) => {
+      const it = Object.assign(cfg.factory(''), JSON.parse(JSON.stringify(x)), { uid: S.uid() });
+      delete it._partidas;
+      const uids = elegida === '__origen__' ? [...new Set(destino(x._partidas))] : elegida ? [elegida] : [];
+      it.partida = uids[0] || '';
+      if (uids.length > 1) it.partidas = uids;
+      return it;
+    });
+    p[list].push(...nuevas);
+    recalc();
+    renderTab();
+    nuevas.forEach((it) => flashRow(it.uid));
+    scheduleSave();
+    const sin = nuevas.filter((x) => !x.partida).length;
+    toast(`${plural(nuevas.length, 'fila pegada', 'filas pegadas')} en ${cfg.titulo.toLowerCase()}${sin ? ` · ${sin} sin partida: elígela en cada fila` : ''}. Ctrl+Z lo deshace.`, false, 4500);
+  }
   function focusKeyOf(el) {
     if (!el || !el.dataset) return null;
     if (el.dataset.list && el.dataset.uid) return `[data-list="${el.dataset.list}"][data-uid="${el.dataset.uid}"][data-k="${el.dataset.k}"]${el.type === 'radio' ? ':checked' : ''}`;
@@ -2681,10 +3202,15 @@
     const el = e.target;
     if (!state.project) {
       const L = state.list;
+      // «change» llega al salir del campo, con el valor que «input» ya aplicó: redibujar la lista ahí
+      // reemplazaba la fila recién apretada y el clic para abrir el proyecto se perdía (2026-11-13)
+      const campo = { 'list-search': 'q', 'list-estado': 'estado', 'list-resp': 'resp', 'list-mes': 'mes', 'list-tipo': 'tipo' }[el.id];
+      if (e.type === 'change' && campo && L[campo] === el.value) return;
       if (el.id === 'list-search') L.q = el.value;
       else if (el.id === 'list-estado') L.estado = el.value;
       else if (el.id === 'list-resp') { L.resp = el.value; guardarMisProyectos(el.value === '@yo'); }
       else if (el.id === 'list-mes') L.mes = el.value;
+      else if (el.id === 'list-tipo') L.tipo = el.value;
       else return;
       el.classList.toggle('is-set', !!el.value);
       refreshList();
@@ -2707,6 +3233,8 @@
       if (el.dataset.f === 'parametros.moneda') { recalc(); renderEditor(); scheduleSave(); return; }
       // La categoría muestra u oculta el ID de licitación y el presupuesto del mandante
       if (el.dataset.f === 'categoria') { recalc(); renderTab(focusKeyOf(el)); scheduleSave(); return; }
+      // Las casillas de gastos generales e imprevistos cambian lo que dice cada partida bajo su costo
+      if (/^parametros\.aplica(GG|Imp)$/.test(el.dataset.f)) { recalc(); renderTab(focusKeyOf(el)); scheduleSave(); return; }
     } else if (el.dataset.list && el.dataset.uid && el.dataset.k) {
       const it = findItem(el.dataset.list, el.dataset.uid);
       if (!it) return;
@@ -2733,8 +3261,28 @@
       c[el.dataset.k] = readVal(el);
       touched = true;
     } else if (el.dataset.filtro && e.type === 'change') {
-      state.filtro[el.dataset.filtro] = el.value;
+      // El filtro de partida vale para las 4 categorías de costos (2026-11-10)
+      for (const k of Object.keys(state.filtro)) state.filtro[k] = el.value;
       renderTab(`#filtro-${el.dataset.filtro}`);
+      return;
+    } else if (el.dataset.orden && e.type === 'change') {
+      state.orden[el.dataset.orden] = el.value;
+      renderTab(`#orden-${el.dataset.orden}`);
+      return;
+    } else if (el.dataset.buscar) {
+      // Se redibuja al dejar de escribir (con miles de filas, redibujar en cada tecla se nota)
+      const key = el.dataset.buscar;
+      clearTimeout(state.buscarTimer);
+      state.buscarTimer = setTimeout(() => {
+        const ahora = $(`#buscar-${key}`);
+        if (!ahora || !state.project || state.tab !== key) return;
+        if (state.buscar[key] === ahora.value) return;
+        state.buscar[key] = ahora.value;
+        const pos = ahora.selectionStart;
+        renderTab();
+        const nuevo = $(`#buscar-${key}`);
+        if (nuevo) { nuevo.focus(); try { nuevo.setSelectionRange(pos, pos); } catch (er) { /* sin cursor */ } }
+      }, e.type === 'change' ? 0 : 180);
       return;
     }
     if (touched) {
@@ -2807,6 +3355,8 @@
   function addRow(list, focusField) {
     const p = state.project;
     let it;
+    // La fila nueva, vacía, no calzaría con la búsqueda y quedaría oculta
+    if (state.buscar && state.buscar[list]) state.buscar[list] = '';
     if (list === 'partidas') {
       it = S.newPartida();
       const last = cotizables(p).pop(); // la utilidad de la partida anterior (la base no tiene)
@@ -2843,15 +3393,13 @@
     const prom = ask({
       title: `Pegar ${cfg.titulo.toLowerCase()} desde Excel`,
       wide: true,
-      body: `<p>Copia las filas en Excel (una planilla de formulación o una lista de materiales) y pégalas aquí. Se reconocen descripción, unidad, cantidad y costo unitario, con o sin encabezados.</p>
-        <div class="campo"><label for="pg-texto">Filas copiadas</label>
+      body: `<div class="campo"><label for="pg-texto">Filas copiadas ${info('Cópialas en Excel (una planilla de formulación, una lista de materiales o la cotización del Cotizador Histórico) y pégalas aquí. Se reconocen descripción, unidad, cantidad y costo unitario, con o sin encabezados.')}</label>
           <textarea class="textarea pg-texto" id="pg-texto" rows="6" spellcheck="false" placeholder="Pega aquí (Ctrl+V)"></textarea></div>
         <div class="fila-campos pg-opciones">
-          <div class="campo"><label for="pg-partida">Partida</label>
+          <div class="campo"><label for="pg-partida">Partida ${info('La cantidad es por una unidad de la partida, como en la tabla: la herramienta la multiplica por la cantidad de la partida.')}</label>
             <select class="select" id="pg-partida">${p.partidas.map((pt) => `<option value="${pt.uid}" ${pt.uid === porOmision ? 'selected' : ''}>${codP(pt.uid)} · ${esc(pt.descripcion || 'Sin descripción')}</option>`).join('')}<option value="" ${porOmision ? '' : 'selected'}>Sin partida (elegirla después)</option></select></div>
           <label class="check-l pg-iva"><input type="checkbox" id="pg-iva"> Los costos incluyen IVA: dejarlos netos (÷ ${nf(1 + iva / 100)})</label>
         </div>
-        <p class="hint">La cantidad es por una unidad de la partida, como en la tabla: la herramienta la multiplica por la cantidad de la partida.</p>
         <div class="pg-previa" id="pg-previa" aria-live="polite"></div>`,
       buttons: [{ label: 'Cancelar' }, { label: 'Agregar las filas', value: 'ok', primary: true }]
     });
@@ -2906,9 +3454,8 @@
       title: `Agregar ${plural(filas.length, 'costo')} al proyecto`,
       wide: true,
       body: `<p class="pg-origen"><b>${esc(origen)}</b> Elige la partida y agrégalas; antes puedes cambiar la categoría de cada una.</p>
-        <div class="campo"><label for="ct-partida">Partida</label>
+        <div class="campo"><label for="ct-partida">Partida ${info('La cantidad es por una unidad de la partida, como en la tabla: la herramienta la multiplica por la cantidad de la partida.')}</label>
           <select class="select" id="ct-partida">${p.partidas.map((pt) => `<option value="${pt.uid}" ${pt.uid === porOmision ? 'selected' : ''}>${codP(pt.uid)} · ${esc(pt.descripcion || 'Sin descripción')}</option>`).join('')}<option value="" ${porOmision ? '' : 'selected'}>Sin partida (elegirla después)</option></select></div>
-        <p class="hint">La cantidad es por una unidad de la partida, como en la tabla: la herramienta la multiplica por la cantidad de la partida.</p>
         <div class="tabla-contenedor"><table class="tbl pg-tabla tbl-apilable"><thead><tr><th>Descripción</th><th>Unidad</th><th class="num">Cantidad</th><th class="num">Costo unitario neto</th><th>Categoría</th></tr></thead>
         <tbody>${filas.map((x) => `<tr><td>${esc(x.descripcion)}</td><td class="tercio" data-label="Unidad">${esc(x.unidad)}</td><td class="num tercio" data-label="Cantidad">${nf(x.cantidad)}</td><td class="num tercio" data-label="Costo neto">${dinero(x.costoUnitario)}</td>
           <td data-label="Categoría"><select class="select ct-cat" aria-label="Categoría de ${esc(x.descripcion)}">${tablas.map((k) => `<option value="${k}" ${k === x.lista ? 'selected' : ''}>${DETALLE[k].titulo}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>`,
@@ -3092,6 +3639,8 @@
     if (pk) { openPicker(pk); return; }
     const th = e.target.closest('th[data-sort]');
     if (th) { sortBy(th.dataset.sort); return; }
+    const cs = e.target.closest('input[data-sel], input[data-sel-todo]');
+    if (cs) { marcarSeleccion(cs, e.shiftKey); return; }
     const btn = e.target.closest('[data-act]');
     if (btn && !btn.disabled) { doAct(btn.dataset.act, btn.dataset, btn); return; }
     const tr = e.target.closest('tr[data-open]');
@@ -3225,13 +3774,17 @@
         case 'abrir-sistema': abrirSistemaQuempin(); break;
         case 'enviar-af': await enviarAF(id); break;
         case 'af-estado': await actualizarEstadoAF(p, true); toast('Estado del envío actualizado'); break;
+        case 'af-nombre': await renombrarAF(p); break;
         case 'req-completar': await completarDesdePlanilla(); break;
         case 'precio-ref': await abrirPrecios(d.list, d.uid); break;
+        case 'enlace-ref': await usarEnlace(d.list, d.uid); break;
+        case 'enlace-editar': await editarEnlace(d.list, d.uid); break;
         case 'sens-sesgo': simularSesgo(); break;
         case 'herr-actualizar': if (await asegurarCarpeta()) { QH().olvidar(); await pintarHerramientas(); pintarSesgo(); } break;
         case 'herr-cotizacion': await prepararCotizacion(); break;
         case 'herr-venta': await enviarVenta(); break;
         case 'herr-planilla': await avisarPlanilla(); break;
+        case 'exp-planilla': await exportarAPlanilla(); break;
         // Qué sigue con la oferta (recorrido del paso 5, aviso del editor y pie del paso 5)
         case 'sigue': await hacerSiguiente(d.accion); break;
         case 'ver-recorrido': goTab('seguimiento'); break;
@@ -3322,7 +3875,7 @@
         }
         case 'quitar-filtro': {
           const L = state.list;
-          const map = { q: ['q', '#list-search'], estado: ['estado', '#list-estado'], resp: ['resp', '#list-resp'], mes: ['mes', '#list-mes'] };
+          const map = { q: ['q', '#list-search'], estado: ['estado', '#list-estado'], resp: ['resp', '#list-resp'], mes: ['mes', '#list-mes'], tipo: ['tipo', '#list-tipo'] };
           const [k, sel] = map[d.k];
           L[k] = '';
           if (k === 'resp') guardarMisProyectos(false);
@@ -3333,9 +3886,9 @@
         }
         case 'limpiar-filtros': {
           if (state.avisoLista) { state.avisoLista = null; location.hash = '#/'; }
-          state.list.q = ''; state.list.estado = ''; state.list.resp = ''; state.list.mes = '';
+          state.list.q = ''; state.list.estado = ''; state.list.resp = ''; state.list.mes = ''; state.list.tipo = '';
           guardarMisProyectos(false);
-          ['#list-search', '#list-estado', '#list-resp', '#list-mes'].forEach((s) => { const el = $(s); if (el) { el.value = ''; el.classList.remove('is-set'); } });
+          ['#list-search', '#list-estado', '#list-resp', '#list-mes', '#list-tipo'].forEach((s) => { const el = $(s); if (el) { el.value = ''; el.classList.remove('is-set'); } });
           refreshList();
           break;
         }
@@ -3384,7 +3937,7 @@
           recalc(); renderTab(`[data-menu="fila"][data-uid="${pt.uid}"]`); flashRow(pt.uid); scheduleSave();
           break;
         }
-        case 'ver-costos': state.filtro[state.costoTab] = d.uid; goTab(state.costoTab); break;
+        case 'ver-costos': for (const k of Object.keys(state.filtro)) state.filtro[k] = d.uid; goTab(state.costoTab); break;
         case 'dup-row': {
           const list = d.list;
           const i = p[list].findIndex((x) => x.uid === d.uid);
@@ -3428,6 +3981,30 @@
           recalc(); renderTab(); scheduleSave();
           break;
         }
+        case 'sel-quitar': state.sel[d.list].clear(); state.selAncla = null; pintarSeleccion(d.list); break;
+        case 'copiar-sel': copiarCostos(d.list, [...state.sel[d.list]]); break;
+        case 'pegar-copiados': await pegarCopiados(); break;
+        case 'del-sel': {
+          const list = d.list;
+          const set = state.sel[list];
+          const borrar = p[list].filter((x) => set.has(x.uid));
+          if (!borrar.length) break;
+          const cfg = DETALLE[list];
+          const varios = { materiales: 'materiales', equipos: 'equipos', manoObra: 'tareas', otros: 'costos' }[list];
+          const nombre = borrar.length === 1 ? `1 ${cfg.singular}` : `${borrar.length} ${varios}`;
+          const codigos = borrar.map((x) => (state.lineIdx.get(x.uid) || {}).code).filter(Boolean);
+          const v = await ask({
+            title: `Eliminar ${nombre}`,
+            body: `<p>¿Eliminar <b>${esc(codigos.slice(0, 12).join(', '))}${codigos.length > 12 ? ` y ${codigos.length - 12} más` : ''}</b>? Ctrl+Z los recupera.</p>`,
+            buttons: [{ label: 'Cancelar', left: true }, { label: 'Eliminar', value: 'si', danger: true }]
+          });
+          if (v !== 'si') break;
+          p[list] = p[list].filter((x) => !set.has(x.uid));
+          set.clear(); state.selAncla = null;
+          recalc(); renderTab(); scheduleSave();
+          toast(`${borrar.length === 1 ? 'Eliminado' : 'Eliminados'}: ${nombre}. Ctrl+Z ${borrar.length === 1 ? 'lo' : 'los'} recupera.`);
+          break;
+        }
         case 'mover': {
           const arr = p[d.list];
           const i = arr.findIndex((x) => x.uid === d.uid);
@@ -3451,7 +4028,7 @@
           const m = num(par.margenObjetivo) / 100;
           if (!(m > 0 && m < 1)) { toast('Define un margen objetivo entre 0 y 100 % en Datos del proyecto → Metas de evaluación.', true); break; }
           // margen = r / (1 + gg + imp + r)  →  r = m (1 + gg + imp) / (1 − m)
-          const g = (num(par.gastosGenerales) + num(par.imprevistos)) / 100;
+          const g = (S.pctGG(par) + S.pctImp(par)) / 100;
           const rec = Math.round((m * (1 + g) / (1 - m)) * 10000) / 100;
           guardarUndo(`Llevar al margen objetivo (${nf(num(par.margenObjetivo))} %)`);
           cotizables(p).forEach((pt) => { pt.utilidadTipo = 'pct'; pt.utilidadValor = rec; });
@@ -3632,11 +4209,11 @@
     const promesaCfg = ask({
       title: 'Configuración',
       wide: true,
-      body: `<p>Valores con que parten los proyectos nuevos de este navegador. Los proyectos existentes conservan los suyos.</p>
+      body: `<p class="muted">Para los proyectos nuevos de este navegador ${info('Son los valores con que parten los proyectos nuevos. Los proyectos existentes conservan los suyos.')}</p>
         <div class="fila-campos">
           <div class="campo"><label for="cfg-prefijo">Prefijo del código</label><input class="input" id="cfg-prefijo" value="${esc(cfg.prefijo)}" ${dis}><span class="hint">Ej.: ${esc(cfg.prefijo)}-${new Date().getFullYear()}-001</span></div>
-          <div class="campo"><label for="cfg-usuario">Tu usuario</label><select class="input" id="cfg-usuario" aria-describedby="cfg-usuario-hint">${opcionesUsuario(yo(), 'Sin usuario')}</select>
-            <span class="hint" id="cfg-usuario-hint">Responsable de tus proyectos nuevos y autor en el Control de Documentos. Solo en este navegador; es el mismo del Portal QUEMPIN.</span></div>
+          <div class="campo"><label for="cfg-usuario">Tu usuario ${infoDe('cfg-usuario-hint')}</label><select class="input" id="cfg-usuario" aria-describedby="cfg-usuario-hint">${opcionesUsuario(yo(), 'Sin usuario')}</select>
+            <span class="hint en-icono" id="cfg-usuario-hint">Responsable de tus proyectos nuevos y autor en el Control de Documentos. Solo en este navegador; es el mismo del Portal QUEMPIN.</span></div>
         </div>
         <h3 class="sub-t">Precio y tarifas</h3>
         <div class="fila-campos cfg-grid">
@@ -3694,7 +4271,7 @@
       route();
       return;
     }
-    if (ev.type === 'sync') { showSyncState(); pintarCompartida(); pintarPendientes(); if (state.project) pintarEditorOferta(); return; }
+    if (ev.type === 'sync') { showSyncState(); pintarCompartida(); pintarPendientes(); if (state.project) pintarEditorOferta(); reconciliarProvisorios(); return; }
     if (ev.type === 'remote' && ev.conflicto) { alConflicto(ev); return; }
     // Cambios de la carpeta compartida o de otra pestaña.
     if (ev.type !== 'remote' && ev.type !== 'config') return;
@@ -3711,7 +4288,7 @@
         return;
       }
       recargarProyecto(cur);
-      toast(`Actualizado con cambios de ${quien}`);
+      toast(ev.juntado ? `Se juntaron tus cambios con los de ${quien}` : `Actualizado con cambios de ${quien}`);
     } else if (h.startsWith('#/papelera')) renderPapelera();
     else if (/^#\/(req|tag)\//.test(h)) route();
     else if (!h.startsWith('#/guia')) {
@@ -3786,7 +4363,7 @@
     const uid = ev.ids[0];
     const cur = S.get(uid);
     if (!cur) return;
-    if (state.project && state.project.uid === uid) { resolverConflicto(cur); return; }
+    if (state.project && state.project.uid === uid) { resolverConflicto(cur, ev.base, ev.autores); return; }
     if (!ev.local) return;
     const c = copiaDeCambios(ev.local, ' (cambios sin subir)');
     const quien = ev.autores.length ? ev.autores.join(', ') : ev.origen === 'carpeta' ? 'Otro equipo' : 'Otra persona';
@@ -4184,7 +4761,8 @@
     } else {
       const e = ESTADO_ENVIO[u.estado] || ESTADO_ENVIO['en-buzon'];
       const detalle = u.estado === 'aplicado' && u.aplicado ? `Aplicado el ${fechaHora(u.aplicado)}.` : (u.detalle || e.d);
-      texto = `<p class="af-linea"><span class="code-badge">${esc(v.tag)}</span> ${v.nombre && v.nombre !== v.tag ? esc(v.nombre) : ''}</p>
+      const visible = v.apodo || (v.nombre && v.nombre !== v.tag ? v.nombre : '');
+      texto = `<p class="af-linea"><span class="code-badge">${esc(v.tag)}</span> ${esc(visible)} <button type="button" class="icon-btn af-renombrar" data-act="af-nombre" title="Cambiar el nombre" aria-label="Cambiar el nombre que se ve en los tableros">✎</button></p>
         <p class="af-linea"><span class="chip ${e.cls}">${e.t}</span> Versión ${esc(u.version)} enviada el ${esc(fechaHora(u.fecha))}. ${esc(detalle)}</p>
         ${costosCambiaron(p, state.result) ? '<p class="af-linea af-aviso">Los costos cambiaron desde ese envío: vuelve a enviarlos para actualizar el Análisis Financiero.</p>' : ''}`;
     }
@@ -4223,6 +4801,43 @@
       if (state.project === p) scheduleSave(); else S.upsert(p);
     }
     if (state.project === p) pintarPanelAF();
+  }
+
+  /* El nombre que se ve en los tableros y el Portal (2026-11-09, pedido del usuario): solo el «Apodo» del
+     Análisis Financiero, con un «datos-proyecto» al buzón. El nombre del proyecto y la Planilla no cambian. */
+  async function renombrarAF(p) {
+    const v = vinculoAF(p);
+    const X = QI();
+    if (!v || !X || !X.disponible()) { toast('Para cambiar el nombre, conecta la carpeta de intercambio.', true); return; }
+    const est = await X.estado();
+    if (!est.conectada || (est.permiso !== 'granted' && !(await X.permitir()))) { toast('Sin permiso para usar la carpeta de intercambio.', true); return; }
+    const cat = await X.leerCatalogoAF();
+    const q = ((cat && cat.proyectos) || []).find((x) => String(x.tag) === v.tag);
+    if (!q) { toast(`El proyecto ${v.tag} no está en el Análisis Financiero.`, true); return; }
+    // Si hay otro cambio de nombre esperando en el buzón, ese es el que se vio
+    const previos = (await X.leerBuzon({ tipos: ['datos-proyecto'], destino: 'analisis-financiero' }))
+      .filter((m) => m && m.proyecto && m.proyecto.tag === v.tag && m.valores && 'Apodo' in m.valores)
+      .sort((a, b) => String(a.origen && a.origen.enviado).localeCompare(String(b.origen && b.origen.enviado)));
+    const visto = previos.length ? previos[previos.length - 1].valores.Apodo : (q.apodo || null);
+    const actual = visto || q.nombre || v.tag;
+    const r = await ask({
+      title: 'Nombre del proyecto',
+      body: `<p class="small muted">Nombre en el Análisis Financiero: «${esc(q.nombre || v.tag)}». Si lo dejas vacío, se ve ese.</p>
+        <div class="campo"><label for="af-apodo">Nombre que se ve</label><input id="af-apodo" class="input" type="text" maxlength="60" autocomplete="off" value="${esc(actual)}"></div>`,
+      buttons: [{ label: 'Cancelar' }, { label: 'Guardar', value: 'ok', primary: true }]
+    });
+    if (r !== 'ok') return;
+    const nuevo = String(($('#af-apodo') || {}).value || '').replace(/\s+/g, ' ').trim();
+    if (nuevo === actual) return;
+    const m = X.mensajeApodo(v.tag, nuevo, visto, usuarioActual(p), q.nombre || '');
+    try {
+      await X.enviar(m);
+      v.apodo = nuevo || '';
+      if (state.project === p) { scheduleSave(); pintarPanelAF(); } else S.upsert(p);
+      toast(`Nombre pedido: «${nuevo || q.nombre}». Llega a los tableros y al Portal con la próxima vuelta del procesador.`, false, 6000);
+    } catch (e) {
+      toast(`No se pudo dejar el pedido: ${(e && e.message) || e}`, true);
+    }
   }
 
   /* Proyecto del Análisis Financiero más parecido (título y cliente), si hay uno claro */
@@ -4301,8 +4916,13 @@
     const v0 = vinculoAF(p);
     // El proyecto del AF con el mismo N° de requerimiento es el que corresponde; si no hay, el más parecido
     const req = QH() ? QH().reqDe(p) : null;
-    const porReq = req ? proyectos.find((q) => String(q.req || '') === req) : null;
-    const sugerido = v0 ? v0.tag : porReq ? porReq.tag : sugerirTag(p, proyectos);
+    // La ficha lleva el N° en «N° Requerimiento» o como TAG (TAG = N° desde el 2026-11-05). Solo con el campo, la
+    // ficha 312 (sin N° escrito) perdía contra JUNJ, recordada por palabras parecidas (2026-11-18).
+    const porReq = req ? proyectos.find((q) => String(q.req || '') === req) || proyectos.find((q) => String(q.tag || '') === req) : null;
+    // La ficha que lleva el N° manda sobre la que se recuerda del envío anterior: si aquel fue a la ficha de otro
+    // proyecto (con el mismo nombre de cliente), no se vuelve a proponer (2026-11-03).
+    const recordadaOtra = !!(v0 && porReq && porReq.tag !== v0.tag);
+    const sugerido = recordadaOtra ? porReq.tag : v0 ? v0.tag : porReq ? porReq.tag : sugerirTag(p, proyectos);
     const costos = X.costosAF(r.totals);
     const opciones = proyectos.map((q) => `<option value="${esc(q.tag)}" ${q.tag === sugerido ? 'selected' : ''}>${esc(q.tag)} · ${esc(q.nombre || '')}${q.cliente && q.cliente !== q.nombre ? ` (${esc(q.cliente)})` : ''}</option>`).join('');
     const enLista = proyectos.some((q) => q.tag === sugerido);
@@ -4328,6 +4948,7 @@
       body: `<p>Los costos de <b>${esc(p.codigo || 'este proyecto')} v${esc(p.version)}</b> pasan a ser los <b>costos proyectados</b> del proyecto que elijas${extra ? '; en el mismo envío van la venta y el aviso a la planilla' : ''}.
           Se aplican en la próxima actualización del Análisis Financiero, con respaldo, y nunca reemplazan un valor escrito a mano que no se vea acá.</p>
         ${cat ? '' : '<p class="af-linea af-aviso">La carpeta todavía no tiene la lista de proyectos del Análisis Financiero (se publica en su próxima actualización). Puedes enviar escribiendo el TAG.</p>'}
+        ${recordadaOtra ? `<p class="af-linea af-aviso">La vez anterior se envió a <b>${esc(v0.tag)}</b>, pero la ficha del N° ${esc(req)} en el Análisis Financiero es <b>${esc(porReq.tag)}</b>: se propone esa.</p>` : ''}
         <div class="fila-campos">
           <div class="campo ancho"><label for="af-tag">Proyecto en el Análisis Financiero</label>
             <select class="input" id="af-tag">
@@ -4457,11 +5078,11 @@
     }
     const est = await X.estado();
     // En modo local la carpeta es obligatoria: no se ofrece «Olvidar» (solo cambiarla).
-    el.innerHTML = `<p class="af-linea">${est.conectada ? `Carpeta conectada en este navegador: <b>${esc(est.nombre)}</b>.` : est.movida ? 'La carpeta que estaba conectada cambió de lugar.' : 'Sin conectar.'}
-        ${'Todos los proyectos se guardan ahí para el equipo («.Herramientas formulación › Intercambio › publicado › formulador»), y desde ahí se envían costos al Análisis Financiero. Elige la biblioteca <b>Formulación de proyectos - Documentos</b> sincronizada en tu OneDrive.'}</p>
-      ${est.conectada ? `<p class="af-linea">${est.biblioteca
-        ? 'El Excel de cada proyecto se guarda además en la carpeta de su oferta, que se elige una vez por presupuesto.'
-        : 'Para guardar también el Excel de cada proyecto en la carpeta de su oferta, conecta la biblioteca <b>Formulación de proyectos - Documentos</b> completa (ahora está conectada solo una carpeta de adentro).'}</p>` : ''}
+    // Interfaz limpia (2026-11-06): qué carpeta es, a la vista; para qué sirve, en el «i». Que falte la biblioteca completa sí se ve.
+    const queEs = 'Todos los proyectos se guardan ahí para el equipo («.Herramientas formulación › Intercambio › publicado › formulador»), y desde ahí se envían costos al Análisis Financiero. Elige la biblioteca «Formulación de proyectos - Documentos» sincronizada en tu OneDrive.'
+      + (est.conectada && est.biblioteca ? ' El Excel de cada proyecto se guarda además en la carpeta de su oferta, que se elige una vez por presupuesto.' : '');
+    el.innerHTML = `<p class="af-linea">${est.conectada ? `Carpeta conectada: <b>${esc(est.nombre)}</b>` : est.movida ? 'La carpeta que estaba conectada cambió de lugar.' : 'Sin conectar.'} ${infoTexto(queEs)}</p>
+      ${est.conectada && !est.biblioteca ? '<p class="af-linea">Para guardar también el Excel de cada proyecto en la carpeta de su oferta, conecta la biblioteca <b>Formulación de proyectos - Documentos</b> completa (ahora está conectada solo una carpeta de adentro).</p>' : ''}
       <div class="actions"><button type="button" class="btn btn-sm" data-act="af-carpeta">${ICON.folder}${est.conectada ? 'Cambiar carpeta' : 'Conectar carpeta'}</button>
 </div>
       <p class="af-nota" id="cfg-pulso"></p>`;
@@ -4566,11 +5187,11 @@
   function campoRequerimiento(p) {
     const v = (p.vinculos && p.vinculos.requerimiento) || null;
     const planillaWeb = PLANILLA_WEB;
-    return `<div class="campo ancho"><label for="f-req">N° de requerimiento <span class="opc">(Planilla de Ingreso)</span></label>
+    return `<div class="campo ancho"><label for="f-req">N° de requerimiento <span class="opc">(Planilla de Ingreso)</span> ${info(`El N° con que se registró el requerimiento: une este proyecto con su cotización, el Análisis Financiero y el Flujo de Caja. La lista muestra los ${REQ_RECIENTES} últimos ingresados; para uno anterior, escribe su N° o parte del título.`)}</label>
         <div class="req-fila"><div class="combo"><input class="input" id="f-req" inputmode="numeric" autocomplete="off" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" value="${esc(v && v.numero ? v.numero : '')}" placeholder="Ej.: 280"><button type="button" class="combo-btn" data-picker="combo" tabindex="-1" aria-label="Ver los requerimientos">${ICON.caret}</button></div>
-          <button type="button" class="btn btn-sm" data-act="req-completar" data-tip="<b>Completar desde la planilla</b>Trae el título, la ubicación, el ID de licitación y el presupuesto del requerimiento a los campos que estén vacíos, y deja como código «N°. Nombre», igual que el nombre de la carpeta de la oferta.">Completar desde la planilla</button>
+          <button type="button" class="btn btn-sm" data-act="req-completar" data-tip="<b>Completar desde la planilla</b>Trae el título, el cliente, la ubicación, el ID de licitación y el presupuesto del requerimiento. Lo que ya tiene otro dato se muestra antes de reemplazarlo. Deja como código «N°. Nombre», igual que el nombre de la carpeta de la oferta.">Completar desde la planilla</button>
           ${planillaWeb ? `<a class="link-btn req-abrir" href="${esc(planillaWeb)}" target="_blank" rel="noopener" data-tip="<b>Abrir la planilla de ingreso</b>Se abre en Excel para la web, en otra pestaña, para buscar o verificar el N°.">${ICON.open}Abrir la planilla</a>` : ''}</div>
-        <span class="hint" id="req-hint">El N° con que se registró el requerimiento: une este proyecto con su cotización, el Análisis Financiero y el Flujo de Caja. La lista muestra los ${REQ_RECIENTES} últimos ingresados; para uno anterior, escribe su N° o parte del título.</span></div>`;
+        <span class="hint en-icono" id="req-hint">El N° con que se registró el requerimiento: une este proyecto con su cotización, el Análisis Financiero y el Flujo de Caja. La lista muestra los ${REQ_RECIENTES} últimos ingresados; para uno anterior, escribe su N° o parte del título.</span></div>`;
   }
   async function pintarRequerimiento() {
     const hint = $('#req-hint');
@@ -4581,6 +5202,7 @@
     reqLista = ((datos && datos.requerimientos) || []).slice().sort((a, b) => b.numero - a.numero);
     const req = QH().reqDe(p);
     const r = req && reqLista.find((x) => String(x.numero) === req);
+    if (hint && (r || (req && reqLista.length))) hint.classList.remove('en-icono');   // un dato o un aviso: se ve
     if (hint && r) {
       hint.textContent = `${r.titulo || 'Sin título'} · ${r.estado || 'sin estado'}${ok(r.presupuesto) ? ` · presupuesto ${dinero(r.presupuesto, 'CLP')} con IVA` : ''}${r.cierre ? ` · cierre ${fechaCorta(String(r.cierre).slice(0, 10))}` : ''}`;
     } else if (hint && req && reqLista.length) {
@@ -4604,18 +5226,51 @@
     if (!req) { toast('Primero escribe el N° de requerimiento.', true); return; }
     if (!(await asegurarCarpeta())) return;
     const datos = await QH().requerimientos(true);
-    const r = ((datos && datos.requerimientos) || []).find((x) => String(x.numero) === req);
-    if (!r) { toast(`El N° ${req} no está en ${enLaPlanilla(datos)}.`, true); return; }
-    const hechos = [];
-    if (!String(p.titulo || '').trim() && r.titulo) { p.titulo = r.titulo; hechos.push('título'); }
-    if (!String(p.ubicacion || '').trim() && r.ubicacion) { p.ubicacion = r.ubicacion; hechos.push('ubicación'); }
-    // Solo lo que lleva su categoría: un trato directo no tiene ID de licitación ni presupuesto con que competir
-    if (S.conId(p) && !String(p.idLicitacion || '').trim() && r.referencia) { p.idLicitacion = String(r.referencia); hechos.push('ID de licitación'); }
-    if (S.conPresupuesto(p) && !(num(p.parametros.presupuestoMaximo) > 0) && ok(r.presupuesto) && r.presupuesto > 0) {
-      p.parametros.presupuestoMaximo = r.presupuesto;
-      p.parametros.presupuestoIncluyeIva = true;
-      hechos.push('presupuesto (con IVA)');
+    const r0 = ((datos && datos.requerimientos) || []).find((x) => String(x.numero) === req);
+    if (!r0) { toast(`El N° ${req} no está en ${enLaPlanilla(datos)}.`, true); return; }
+    // La casilla de un dato geográfico de Excel se lee vacía en el navegador: vale lo que publica el procesador
+    const r = Object.assign({}, r0);
+    if (['ubicacion', 'cliente'].some((k) => !String(r[k] || '').trim())) {
+      const pub = await QH().publicacion('requerimientos', true).catch(() => null);
+      const rp = ((pub && pub.requerimientos) || []).find((x) => String(x.numero) === req && norm(x.titulo) === norm(r.titulo)) || {};
+      ['ubicacion', 'cliente'].forEach((k) => { if (!String(r[k] || '').trim() && rp[k]) r[k] = rp[k]; });
     }
+    /* Pedido del equipo (2026-11-12): lo que la planilla dice distinto reemplaza a lo del proyecto. Lo vacío se llena
+       sin preguntar; lo que ya tiene otro texto se muestra antes (actual → planilla) y se reemplaza lo marcado. */
+    const par = p.parametros;
+    const txt = (v) => String(v === null || v === undefined ? '' : v).trim();
+    const campos = [];
+    const campo = (etiqueta, actual, nuevo, poner) => { if (txt(nuevo) && txt(actual) !== txt(nuevo)) campos.push({ etiqueta, actual: txt(actual), nuevo: txt(nuevo), poner }); };
+    campo('título', p.titulo, r.titulo, () => { p.titulo = txt(r.titulo); });
+    campo('cliente', p.cliente, r.cliente, () => { p.cliente = txt(r.cliente); });
+    campo('ubicación', p.ubicacion, r.ubicacion, () => { p.ubicacion = txt(r.ubicacion); });
+    // Solo lo que lleva su categoría: un trato directo no tiene ID de licitación ni presupuesto con que competir
+    if (S.conId(p)) campo(S.categoriaDe(p) === 'Compra ágil' ? 'ID de la compra ágil' : 'ID de licitación', p.idLicitacion, r.referencia, () => { p.idLicitacion = txt(r.referencia); });
+    if (S.conPresupuesto(p) && ok(r.presupuesto) && r.presupuesto > 0) {
+      const hay = num(par.presupuestoMaximo) > 0;
+      const igual = hay && num(par.presupuestoMaximo) === r.presupuesto && !!par.presupuestoIncluyeIva;
+      if (!igual) campos.push({ etiqueta: 'presupuesto (con IVA)', actual: hay ? `${dinero(num(par.presupuestoMaximo))} ${par.presupuestoIncluyeIva ? 'con IVA' : 'neto'}` : '',
+        nuevo: `${dinero(r.presupuesto)} con IVA`, poner: () => { par.presupuestoMaximo = r.presupuesto; par.presupuestoIncluyeIva = true; } });
+    }
+    const vacios = campos.filter((c) => !c.actual);
+    const distintos = campos.filter((c) => c.actual);
+    if (distintos.length) {
+      const v = await ask({
+        title: 'Completar desde la planilla',
+        wide: true,
+        body: `<p>La planilla dice otra cosa en el <b>N° ${esc(req)}</b>. Lo marcado se reemplaza por lo de la planilla.</p>
+          <div class="tabla-contenedor"><table class="tbl xp-tabla"><thead><tr><th aria-label="Reemplazar"></th><th>Campo</th><th>En el proyecto</th><th>En la planilla</th></tr></thead><tbody>
+            ${distintos.map((c, i) => `<tr><td><input type="checkbox" id="cp-${i}" data-cp="${i}" checked></td><td><label for="cp-${i}">${esc(c.etiqueta[0].toUpperCase() + c.etiqueta.slice(1))}</label></td>
+              <td>${esc(c.actual)}</td><td><b>${esc(c.nuevo)}</b></td></tr>`).join('')}
+          </tbody></table></div>
+          ${vacios.length ? `<p class="hint">También se llena lo que está vacío: ${esc(vacios.map((c) => c.etiqueta).join(', '))}.</p>` : ''}`,
+        buttons: [{ label: 'Cancelar' }, { label: 'Completar', value: 'ok', primary: true }]
+      });
+      if (v !== 'ok') return;
+      distintos.forEach((c, i) => { if (!($(`#cp-${i}`) || {}).checked) c.omitir = true; });
+    }
+    const hechos = [];
+    campos.forEach((c) => { if (!c.omitir) { c.poner(); hechos.push(c.etiqueta); } });
     const version = p.version;
     p.vinculos = Object.assign({}, p.vinculos, { requerimiento: { numero: req, titulo: r.titulo || '' } });
     if (ajustarCodigo(p, req)) hechos.push(`código ${p.codigo}${p.version !== version ? ` v${p.version}` : ''}`);
@@ -4623,7 +5278,7 @@
     renderTab('#f-req');
     updateHeader();
     scheduleSave();
-    toast(hechos.length ? `Desde la planilla: ${hechos.join(', ')}.` : 'Los campos ya tenían datos: no se cambió nada.');
+    toast(hechos.length ? `Desde la planilla: ${hechos.join(', ')}.` : 'El proyecto ya dice lo mismo que la planilla: no se cambió nada.');
   }
 
   // ---- Precios de referencia (paso 3) -------------------------------------------------
@@ -4634,6 +5289,69 @@
       data-tip="${ref ? `<b>Precio de referencia</b>${esc(ref.tipo === 'ultimo' ? 'Última compra' : 'Promedio')} de «${esc(ref.nombre)}», reajustado por UF.` : '<b>Precios de compra de referencia</b>Lo que QUEMPIN pagó por productos parecidos, reajustado por UF (Cotizador Histórico).'}">$</button>`;
   }
   const ref_valor = (it) => (it.precioRef ? num(it.precioRef.valor) : NaN);
+
+  // ---- Enlace de la fuente del costo (paso 3, opcional) ---------------------------------
+  /* Dónde se sacó el costo unitario (la página del proveedor, una cotización en línea). El enlace no se
+     muestra en la tabla: solo el ícono, que lo abre. Se acepta solo http(s); «www.x.cl» pasa a https. */
+  const ENLACE_LISTAS = ['materiales', 'equipos', 'otros'];
+  function enlaceValido(s) {
+    let t = String(s || '').trim();
+    if (!t) return '';
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(t)) t = 'https://' + t.replace(/^\/+/, '');
+    try {
+      const u = new URL(t);
+      return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname.includes('.') ? u.href : '';
+    } catch (e) { return ''; }
+  }
+  const dominioDe = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+  function botonEnlace(key, it, code) {
+    if (!ENLACE_LISTAS.includes(key)) return '';
+    const url = enlaceValido(it.enlace);
+    return `<button type="button" class="icon-btn enlace-ref ${url ? 'usado' : ''}" data-act="enlace-ref" data-list="${key}" data-uid="${it.uid}"
+      aria-label="${url ? `Abrir la fuente del costo de ${esc(code)}` : `Agregar enlace de la fuente del costo de ${esc(code)}`}"
+      data-tip="${url ? `<b>Fuente del costo</b>${esc(dominioDe(url))}: clic para abrirla. Para cambiarla, menú ⋯ de la fila.` : '<b>Enlace de la fuente</b>Opcional: dónde se sacó el costo unitario, para poder verificarlo.'}">${ICON.enlace}</button>`;
+  }
+  async function usarEnlace(list, uid) {
+    const it = findItem(list, uid);
+    if (!it) return;
+    const url = enlaceValido(it.enlace);
+    if (url) window.open(url, '_blank', 'noopener');
+    else await editarEnlace(list, uid);
+  }
+  async function editarEnlace(list, uid) {
+    const it = findItem(list, uid);
+    if (!it) return;
+    const ln = state.lineIdx.get(uid);
+    const actual = enlaceValido(it.enlace);
+    const promesa = ask({
+      title: 'Enlace de la fuente',
+      body: `<p>Dónde se sacó el costo unitario de <b>${esc((ln && ln.code) || '')}</b>${it.descripcion ? ` «${esc(it.descripcion)}»` : ''}. En la tabla solo se ve el ícono.</p>
+        <div class="fila-campos"><div class="campo ancho"><label for="enl-url">Enlace</label><input class="input" id="enl-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" value="${esc(actual)}" placeholder="https://…"></div></div>
+        <p class="af-nota" id="enl-err" hidden>Ese enlace no es válido: pega la dirección completa de la página (https://…).</p>`,
+      buttons: [actual ? { label: 'Quitar enlace', value: 'quitar', danger: true, left: true } : null, { label: 'Cancelar' }, { label: 'Guardar', value: 'guardar', primary: true }]
+    });
+    // Enter en el campo guarda; un enlace inválido no cierra la ventana
+    const dlg = $('#modal'), campo = $('#enl-url'), err = $('#enl-err');
+    const guardar = dlg.querySelector('.btn-primario');
+    const revisar = (e) => {
+      if (!campo.value.trim() || enlaceValido(campo.value)) return;
+      e.preventDefault();
+      err.hidden = false;
+      campo.focus();
+    };
+    guardar.addEventListener('click', revisar);
+    campo.addEventListener('keydown', (e) => { if (e.key === 'Enter') { revisar(e); if (!e.defaultPrevented) { e.preventDefault(); guardar.click(); } } });
+    campo.addEventListener('input', () => { err.hidden = true; });
+    const v = await promesa;
+    if (v !== 'guardar' && v !== 'quitar') return;
+    const nuevo = v === 'quitar' ? '' : enlaceValido(campo.value);
+    if (nuevo === actual) return;
+    if (nuevo) it.enlace = nuevo; else delete it.enlace;
+    renderTab(`[data-act="enlace-ref"][data-uid="${uid}"]`);
+    flashRow(uid);
+    scheduleSave();
+    toast(nuevo ? `Enlace guardado (${dominioDe(nuevo)})` : 'Enlace quitado');
+  }
 
   async function abrirPrecios(list, uid) {
     const it = findItem(list, uid);
@@ -5032,6 +5750,7 @@
       case 'oferta-elegir': await elegirOfertaPara(p.uid); break;
       case 'herr-cotizacion': hecho = await prepararCotizacion(); break;
       case 'herr-planilla': hecho = await avisarPlanilla(); break;
+      case 'exp-planilla': hecho = await exportarAPlanilla(); break;
       case 'herr-venta': hecho = await enviarVenta(); break;
       case 'enviar-af': hecho = await enviarAF(); break;
       case 'marcar-enviada': hecho = await marcarEstado('Enviada'); break;
@@ -5111,7 +5830,9 @@
   }
   /* ¿La fila de la planilla ya muestra el aviso? ¿Dos avisos dicen lo mismo? (estado y valor) */
   const igualCampo = (k, a, b) => (k === 'estado' ? norm(a) === norm(b) : Math.abs(num(a) - num(b)) < 1);
-  const planillaMuestra = (fila, cambios) => !!fila && Object.keys(cambios).every((k) => igualCampo(k, fila[k], cambios[k]));
+  // La fila ya «Cerrado» (2026-11-09) muestra lo que pide «Adjudicado»: QHerramientas.estadoCumple
+  const planillaMuestra = (fila, cambios) => !!fila && Object.keys(cambios).every((k) => (k === 'estado' && QH()
+    ? QH().estadoCumple(fila[k], cambios[k]) : igualCampo(k, fila[k], cambios[k])));
   const mismosCambios = (a, b) => !!a && !!b && Object.keys(a).length === Object.keys(b).length && Object.keys(b).every((k) => igualCampo(k, a[k], b[k]));
 
   /* Deja la venta del proyecto en el buzón del Análisis Financiero. q: el proyecto allá (de su lista),
@@ -5132,7 +5853,8 @@
     Object.keys(cambios).forEach((k) => { reemplaza[k] = fila ? (fila[k] === undefined ? null : fila[k]) : null; });
     const m = QH().mensajeSugerencia(p, req, cambios, reemplaza, usuarioActual(p));
     await QH().enviar(m);
-    p.vinculos = Object.assign({}, p.vinculos, { planilla: { ultimaSugerencia: { id: m.id, fecha: m.origen.enviado, cambios } } });
+    // Sin borrar lo demás que recuerda de la planilla (el registro y la última exportación)
+    p.vinculos = Object.assign({}, p.vinculos, { planilla: Object.assign({}, (p.vinculos || {}).planilla, { ultimaSugerencia: { id: m.id, fecha: m.origen.enviado, cambios } }) });
     return m;
   }
 
@@ -5149,7 +5871,8 @@
     const e = rec.etapas[rec.actual];
     const botones = botonesSigue(s);
     const h = herrDe.uid === p.uid ? herrDe : { html: {}, aviso: '', pulso: '' };
-    const cabeza = (x) => `<h4 class="rcl-t">${esc(x.titulo)}</h4><span class="rcl-donde">${esc(x.donde)}</span><span class="rcl-det">${esc(x.detalle)}<span class="visualmente-oculto">: ${ETIQ_ETAPA[x.estado]}</span></span>`;
+    // conInfo: la etapa actual lleva qué es la etapa en su «i» (2026-11-05: antes, un párrafo)
+    const cabeza = (x, conInfo) => `<h4 class="rcl-t">${esc(x.titulo)}</h4>${conInfo ? info(x.hace) : ''}<span class="rcl-donde">${esc(x.donde)}</span><span class="rcl-det">${esc(x.detalle)}<span class="visualmente-oculto">: ${ETIQ_ETAPA[x.estado]}</span></span>`;
     const herr = (x) => (h.html[x.id] ? `<div class="rcl-herr">${h.html[x.id]}</div>` : '');
     const etapa = (x) => {
       const marca = `<span class="rcl-marca" aria-hidden="true">${x.estado === 'hecha' ? '✓' : x.n}</span>`;
@@ -5157,9 +5880,8 @@
         // data-sigue: el botón principal ya está arriba; su copia en el detalle de la herramienta se oculta (CSS)
         return `<li class="rcl rc-${x.estado} rcl-actual" id="etapa-${x.id}" aria-current="step" data-sigue="${esc(s.accion || '')}">${marca}
           <div class="rcl-cuerpo">
-            <p class="rcl-ahora">Etapa actual · ${x.n} de ${rec.etapas.length}</p>
-            <div class="rcl-head">${cabeza(x)}</div>
-            <p class="rcl-hace">${esc(x.hace)}</p>
+            <p class="rcl-ahora visualmente-oculto">Etapa actual · ${x.n} de ${rec.etapas.length}</p>
+            <div class="rcl-head">${cabeza(x, true)}</div>
             <div class="rc-sigue ${s.espera ? 'espera' : s.fin ? 'fin' : ''}" role="status">
               <p class="rc-sigue-t">${rotuloSigue(s)}</p>
               <p class="rc-sigue-x">${esc(s.texto)}</p>
@@ -5200,7 +5922,8 @@
     const faltanEnt = ents.filter((x) => !x.listo).map((x) => x.nombre || 'sin nombre');
     const nombresEnt = faltanEnt.length > 3 ? `${faltanEnt.slice(0, 2).join(', ')} y ${faltanEnt.length - 2} más`
       : faltanEnt.length > 1 ? `${faltanEnt.slice(0, -1).join(', ')} y ${faltanEnt[faltanEnt.length - 1]}` : (faltanEnt[0] || '');
-    const resumenFormulacion = linea(`${falta ? `<span class="chip warn">Paso ${falta.n} pendiente</span> ${esc(falta.label)}: ${esc(falta.falta || 'por completar')}` : `<span class="chip ok">5 de 5 pasos</span> Precio neto <b>${dinero(r.totals.precioNeto)}</b> · margen ${pct(r.kpis.margen)}`}`)
+    // .rcl-falta: en la etapa actual con «Siguiente: ir al paso», no se repite (CSS)
+    const resumenFormulacion = (falta ? (h) => `<p class="af-linea rcl-falta">${h}</p>` : linea)(`${falta ? `<span class="chip warn">Paso ${falta.n} pendiente</span> ${esc(falta.label)}: ${esc(falta.falta || 'por completar')}` : `<span class="chip ok">5 de 5 pasos</span> Precio neto <b>${dinero(r.totals.precioNeto)}</b> · margen ${pct(r.kpis.margen)}`}`)
       + (ents.length ? linea(`<span class="chip ${faltanEnt.length ? 'warn' : 'ok'}">${ents.length - faltanEnt.length} de ${ents.length}</span> entregables para postular listos${faltanEnt.length ? `: falta${faltanEnt.length === 1 ? '' : 'n'} ${esc(nombresEnt)}` : ''}. <button type="button" class="link-btn" data-act="ver-entregables">Ver la lista</button>`) : '')
       + (vo ? linea(`${ICON.folder}<span class="rcl-carpeta">Carpeta de la oferta: <b>${esc(vo.nombre)}</b> · el Excel de la formulación se mantiene al día ahí.</span>`) : '');
     const bFormulacion = falta ? `<button type="button" class="btn" data-act="sigue" data-accion="ir-paso">Ir al paso ${falta.n}${ICON.arrow}</button>` : '<button type="button" class="btn" data-act="tab" data-tab="evaluacion">Ver la evaluación</button>';
@@ -5208,7 +5931,8 @@
     // Sistema QUEMPIN se abre desde aquí, con o sin la carpeta del equipo (pedido del usuario, 2026-10-20)
     const bSistema = `<button type="button" class="btn" data-act="abrir-sistema">${ICON.monitor}Abrir Sistema QUEMPIN</button>`;
     const reqSinCarpeta = req ? linea(`<span class="code-badge">N° ${esc(req)}</span> en la Planilla de Ingreso.`) : '';
-    const sinReq = linea('Escribe el N° de requerimiento en los datos del proyecto: une este proyecto con su cotización, el Análisis Financiero y el Flujo de Caja.') + acciones('<button type="button" class="btn" data-act="sigue" data-accion="ir-req">Escribir el N°</button>');
+    // Sin N°, «Siguiente» ya lo pide con su botón (2026-11-05: sin repetirlo aquí)
+    const sinReq = '';
 
     const pintarSin = (aviso) => {
       herrDe = { uid: p.uid, html: { requerimiento: req ? reqSinCarpeta : sinReq, formulacion: resumenFormulacion + acciones(bFormulacion), cotizacion: acciones(bSistema), ejecucion: bloqueAF() }, aviso, pulso: '' };
@@ -5221,13 +5945,16 @@
       return;
     }
     if (!(await carpetaLista())) {
-      pintarSin(`<div class="nota no-print"><span><strong>Conecta la carpeta del equipo</strong> (o da el permiso de esta sesión) para ver lo que hicieron las demás herramientas con este proyecto: la cotización, la planilla y el Análisis Financiero.</span><span class="actions"><button type="button" class="btn btn-sm" data-act="herr-actualizar">${ICON.folder}Conectar o dar permiso</button></span></div>`);
+      pintarSin(`<div class="nota no-print"><span><strong>Conecta la carpeta del equipo</strong> para ver lo de las demás herramientas ${info('La cotización, la planilla y el Análisis Financiero de este proyecto. Si ya está conectada, el navegador pide el permiso una vez por sesión.')}</span><span class="actions"><button type="button" class="btn btn-sm" data-act="herr-actualizar">${ICON.folder}Conectar o dar permiso</button></span></div>`);
       return;
     }
     // Mientras se lee la carpeta, la línea de tiempo ya está y cada etapa dice qué es
     if (herrDe.uid !== p.uid) { herrDe = { uid: p.uid, html: { formulacion: resumenFormulacion + acciones(bFormulacion) }, aviso: '', pulso: '<p class="af-nota herr-pulso">Revisando la carpeta del equipo…</p>' }; pintarRecorrido(recorridoDe(p)); }
     const [docs, af, folios, reqs, estado, lics] = await Promise.all(['documentos-comerciales', 'analisis-financiero', 'folios', 'requerimientos', 'estado', 'licitaciones']
       .map((n) => (n === 'requerimientos' ? QH().requerimientos() : QH().publicacion(n))));
+    // Lo que respondió el Excel a la última exportación a la planilla (null = todavía espera en el buzón)
+    const expo = (v.planilla || {}).ultimaExportacion || null;
+    const resExpo = expo ? await QI().resultadoDe(expo.archivo, expo.fecha).catch(() => null) : null;
     if (state.project !== p || !$('#recorrido')) return;
     const cots = QH().cotizacionesDe(p, docs);
     const filaReq = req ? ((reqs && reqs.requerimientos) || []).find((x) => String(x.numero) === req) || null : null;
@@ -5258,7 +5985,7 @@
         ? (er.reasignado ? `(el ${esc(reg.folioPropuesto || reg.folio)} ya estaba usado: quedó como ${esc(folio)}).` : 'registrada en el Control de Documentos.')
         : er && er.estado === 'rechazado' ? esc((er.detalle || []).join(' ')) : 'en el Control de Documentos: se registra cuando Sistema QUEMPIN revise la carpeta.'}`);
     } else if (!vo) {
-      tReg = linea(`La evaluación de costos toma su N° del Control de Documentos al elegir la carpeta de la oferta${elSiguiente}.`);
+      tReg = linea(`Evaluación de costos ${infoTexto(`Toma su N° del Control de Documentos al elegir la carpeta de la oferta${sig ? ` (el siguiente es el ${sig})` : ''}.`)}`);
       if (ofertaActiva()) bReg = `<button type="button" class="btn" data-act="oferta-elegir">${ICON.folder}Elegir la carpeta de la oferta</button>`;
     } else {
       tReg = linea(`La versión ${esc(p.version)} todavía no tiene N° del Control de Documentos${elSiguiente}.`);
@@ -5299,17 +6026,28 @@
       const cambios = QH().cambiosParaPlanilla(p, vi.valor);
       const ult = (v.planilla || {}).ultimaSugerencia;
       const yaEsta = !!cambios && planillaMuestra(filaReq, cambios);
-      const avisado = !!cambios && !!ult && mismosCambios(ult.cambios, cambios);
+      // Una exportación que ya lleva ese estado y ese valor (y no se rechazó) vale como aviso
+      const exportado = !!cambios && !!expo && !(resExpo && (resExpo.estado === 'rechazado' || resExpo.estado === 'reemplazado'))
+        && Object.keys(cambios).every((k) => expo.cambios && expo.cambios[k] !== undefined && igualCampo(k, expo.cambios[k], cambios[k]));
+      const avisado = !!cambios && ((!!ult && mismosCambios(ult.cambios, cambios)) || exportado);
       const valor = cambios ? cambios.valorOfertado || cambios.valorAdjudicado : 0;
       tPla += (!cambios ? linea('Cuando la oferta se envíe o tenga respuesta (Adjudicada, Perdida o Descartada), se avisa el estado a la Planilla de Ingreso.')
         : yaEsta ? linea('<span class="chip ok">Al día</span> La Planilla de Ingreso ya muestra el estado de esta oferta.')
-          : (avisado ? '' : linea(`Se avisaría a la planilla: <b>${esc(cambios.estado)}</b>${valor ? ` con ${dinero(valor, 'CLP')} (${esc(vi.texto)})` : ''}.`))
-            + (ult ? linea(`${chipEstado('pendiente')} Aviso${(ult.cambios || {}).estado ? ` «${esc(ult.cambios.estado)}»` : ''} enviado el ${esc(fechaHora(ult.fecha))}: espera que quien lleva la planilla lo pase.`) : ''));
-      if (cambios && !yaEsta && !avisado) bPla = `<button type="button" class="btn" data-act="herr-planilla">${ICON.enviar}Avisar a la Planilla de Ingreso</button>`;
+          : (avisado ? '' : linea(`Falta en la planilla: <b>${esc(cambios.estado)}</b>${valor ? ` con ${dinero(valor, 'CLP')} (${esc(vi.texto)})` : ''}.`))
+            // El aviso que dejó «Marcar como…» espera a una persona; exportarlo lo escribe sin esperarla
+            + (ult && !exportado ? linea(`${chipEstado('pendiente')} Aviso${(ult.cambios || {}).estado ? ` «${esc(ult.cambios.estado)}»` : ''} enviado el ${esc(fechaHora(ult.fecha))}: espera que quien lleva la planilla lo pase, o expórtalo tú.`) : ''));
       const mp = bloqueMercadoPublico(p, r, ((lics && lics.licitaciones) || []).find((x) => String(x.req) === req), lics);
       tPla += mp.html;
       bPla = mp.boton + bPla;
-    } else tPla += linea('Con el N° de requerimiento, el estado y el valor se avisan a la Planilla de Ingreso en el mismo clic.');
+    } else tPla += linea(`Sin N° de requerimiento ${infoTexto('«Exportar a la Planilla» lo registra como fila nueva, con el siguiente N° libre.')}`);
+    if (expo) {
+      const que = `Exportado a la planilla el ${esc(fechaHora(expo.fecha))} (N° ${esc(expo.numero)}: ${esc((expo.etiquetas || []).join(', '))})`;
+      tPla += linea(!resExpo ? `${chipEstado('pendiente')} ${que}: se escribe en el Excel en unos 10 minutos ${infoTexto('Lo escribe la tarea de cada 10 minutos, si el computador que la hace está encendido.')}`
+        : resExpo.estado === 'aplicado' || resExpo.estado === 'sin-cambios' ? `${chipEstado(resExpo.estado)} ${que}: ya está en el Excel.`
+          : `${chipEstado(resExpo.estado)} ${que}: ${esc((resExpo.detalle || []).join(' ') || 'no se escribió')}`);
+    }
+    // Los datos del proyecto a su fila del Excel, de verdad y no como aviso (2026-11-02)
+    bPla += `<button type="button" class="btn" data-act="exp-planilla">${ICON.sheet}Exportar a la Planilla…</button>`;
     html.oferta = tPla + acciones(bPla);
 
     // 5. Ejecución: costos y venta al Análisis Financiero (viajan juntos al pasar a ejecución)
@@ -5470,6 +6208,97 @@
     return true;
   }
 
+  /* «Exportar a la Planilla» (pedido del usuario, 2026-11-02): los datos del proyecto a su fila de la Planilla de
+     Ingreso, escritos de verdad y no como sugerencia. Muestra qué casillas cambiarían, con lo que dice hoy la
+     planilla, y deja en el buzón solo lo marcado (editar-requerimiento); planilla_escritura.py (Sistema
+     Intercambio) lo escribe con Excel cada 10 minutos. Sin fila en la planilla, la pide (nuevo-requerimiento).
+     true = quedó en el buzón. */
+  async function exportarAPlanilla() {
+    const p = state.project;
+    if (!p || !QH() || !QI() || !(await asegurarCarpeta())) return false;
+    if (saveTimer) saveNow();
+    const [docs, reqs, pub, pedidos] = await Promise.all([
+      QH().publicacion('documentos-comerciales', true), QH().requerimientos(true), QH().publicacion('requerimientos', true),
+      QI().leerBuzon({ tipos: ['nuevo-requerimiento'] }).catch(() => [])
+    ]);
+    const filas = (reqs && reqs.requerimientos) || [];
+    if (!filas.length) { toast('No se pudo leer la Planilla de Ingreso: sin ella no se sabe qué cambia. Prueba de nuevo en unos minutos.', true); return false; }
+    const vi = valorConIva(p, QH().cotizacionesDe(p, docs));
+    const par = p.parametros || {};
+    // La planilla lleva pesos con IVA: el presupuesto solo si su categoría lo lleva y está en pesos con IVA
+    const datos = {
+      valor: vi.valor,
+      presupuesto: S.conPresupuesto(p) && monedaDe(p) === 'CLP' && par.presupuestoIncluyeIva && num(par.presupuestoMaximo) > 0 ? num(par.presupuestoMaximo) : null,
+      referencia: S.conId(p) ? String(p.idLicitacion || '').trim() : ''
+    };
+    const req = QH().reqDe(p);
+    const r = req ? filas.find((x) => String(x.numero) === req) || null : null;
+    if (req && !r && pedidos.some((m) => String((m.requerimiento || {}).numero) === req)) {
+      toast(`El N° ${req} ya se pidió a la Planilla de Ingreso y espera a que se escriba (cada 10 minutos). Exporta de nuevo cuando aparezca.`, true, 8000);
+      return false;
+    }
+    if (!r) return exportarFilaNueva(p, filas, pedidos, req, datos);
+
+    // La casilla de un dato geográfico de Excel se lee vacía en el navegador: vale lo que publica el procesador
+    const rp = ((pub && pub.requerimientos) || []).find((x) => String(x.numero) === req && norm(x.titulo) === norm(r.titulo)) || {};
+    const fila = Object.assign({}, r);
+    ['ubicacion', 'cliente'].forEach((k) => { if ((fila[k] === null || fila[k] === undefined || fila[k] === '') && rp[k]) fila[k] = rp[k]; });
+    const campos = QH().camposParaExportar(p, fila, datos);
+    if (!campos.length) { toast(`La Planilla de Ingreso ya dice lo mismo que el proyecto en el N° ${req}.`); return false; }
+    // La fila de ese N° tiene que ser este proyecto: el 2026-11-02 la planilla volvió a numerar con fórmula y se corrieron 104 N°
+    const vr = (p.vinculos && p.vinculos.requerimiento) || {};
+    const mismo = coincidePlanilla(p.titulo, r.titulo) || (!!vr.titulo && norm(vr.titulo).trim() === norm(r.titulo).trim());
+    const previa = ((p.vinculos || {}).planilla || {}).ultimaExportacion;
+    const esperando = !!previa && await QI().enBuzon(previa.id).catch(() => false);
+    const ver = (c, v) => (v === null || v === undefined || v === '' ? '<span class="xp-vacia">vacía</span>'
+      : ['presupuesto', 'valorOfertado', 'valorAdjudicado'].includes(c.campo) && ok(Number(v)) ? dinero(Number(v), 'CLP') : esc(String(v)));
+    const promesa = ask({
+      title: 'Exportar a la Planilla de Ingreso',
+      wide: true,
+      // Interfaz limpia (2026-11-06): a la vista, qué fila; cómo se escribe, en el «i». Los avisos de abajo sí se ven.
+      body: `<p>Fila del <b>N° ${esc(req)}</b>, «${esc(r.titulo || 'sin título')}» ${info('Lo marcado se escribe en unos 10 minutos, con Excel, con respaldo y sin tocar las demás casillas. Lo que la planilla ya tiene escrito con otro texto (un título, un cliente) parte sin marcar: pudo escribirlo alguien a propósito. Si alguien cambia esa misma casilla en el Excel mientras tanto, queda el cambio más reciente.')}</p>
+        ${mismo ? '' : `<p class="af-linea af-aviso">▲ En la planilla, el N° ${esc(req)} es «${esc(r.titulo || 'sin título')}», que no parece ser este proyecto («${esc(p.titulo || 'sin título')}»). Revisa el N° antes de exportar.</p>
+          <label class="check-l"><input type="checkbox" id="xp-misma"> Es la misma oferta: exportar igual</label>`}
+        ${esperando ? `<p class="af-linea">La exportación del ${esc(fechaHora(previa.fecha))} todavía no se escribe: esta se suma a ella.</p>` : ''}
+        <div class="tabla-contenedor"><table class="tbl xp-tabla"><thead><tr><th aria-label="Exportar"></th><th>Casilla</th><th>En la planilla</th><th>Desde el proyecto</th></tr></thead><tbody>
+          ${campos.map((c, i) => `<tr><td><input type="checkbox" id="xp-${i}" data-xp="${i}" ${c.marcado ? 'checked' : ''}></td><td><label for="xp-${i}">${esc(c.etiqueta)}</label></td>
+            <td>${ver(c, c.actual)}</td><td><b>${ver(c, c.nuevo)}</b>${c.campo === 'valorOfertado' || c.campo === 'valorAdjudicado' ? `<span class="hint">${esc(vi.texto)}</span>` : ''}</td></tr>`).join('')}
+        </tbody></table></div>`,
+      buttons: [{ label: 'Cancelar' }, { label: 'Exportar a la Planilla', value: 'ok', primary: true }]
+    });
+    const v = await promesa;
+    if (v !== 'ok') return false;
+    if (!mismo && !($('#xp-misma') || {}).checked) { toast(`No se exportó: el N° ${req} de la planilla no parece ser este proyecto. Revisa el N° en los datos del proyecto.`, true, 8000); return false; }
+    const marcados = campos.filter((c, i) => ($(`#xp-${i}`) || {}).checked);
+    if (!marcados.length) { toast('No marcaste ninguna casilla: no se exportó nada.', true); return false; }
+    const m = QH().mensajeEditarRequerimiento(p, req, r.titulo, marcados, usuarioActual(p));
+    try { await QH().enviar(m); } catch (e) { toast('No se pudo exportar: ' + ((e && e.message) || e), true); return false; }
+    recordarExportacion(p, m, req, marcados);
+    scheduleSave();
+    QH().olvidar();
+    pintarHerramientas();
+    pintarSigue();
+    toast(`Exportado a la Planilla de Ingreso, N° ${req} (${marcados.map((c) => c.etiqueta).join(', ')}): queda en el Excel en unos 10 minutos.`, false, 7000);
+    return true;
+  }
+  function recordarExportacion(p, m, numero, campos) {
+    const ultimaExportacion = { id: m.id, fecha: m.origen.enviado, archivo: QI().nombreArchivo(m), numero: Number(numero), cambios: m.cambios, etiquetas: campos.map((c) => c.etiqueta) };
+    p.vinculos = Object.assign({}, p.vinculos, { planilla: Object.assign({}, (p.vinculos || {}).planilla, { ultimaExportacion }) });
+  }
+  /* El proyecto todavía no tiene fila en la planilla (sin N°, o con un N° que no está). Desde el 2026-11-12 el Formulador
+     no la pide: los requerimientos se ingresan solo en el Portal, que da el N° (plan «N° de requerimiento sin choques»,
+     fase 1). Se abre «Nuevo requerimiento» con los datos del proyecto; con el N° que le dé, se elige en el paso 1. */
+  async function exportarFilaNueva(p, filas, pedidos, req) {
+    if (!String(p.titulo || '').trim()) { toast('Ponle nombre al proyecto antes de ingresarlo en Requerimientos.', true); return false; }
+    const v = await ask({
+      title: 'Ingresar en Requerimientos',
+      body: `<p>${req ? `El N° <b>${esc(req)}</b> no está en Requerimientos.` : 'Este proyecto no tiene N° de requerimiento.'} Se ingresa en Requerimientos del Portal, que le da su N°. ${info('Así dos personas no toman el mismo N°. Se abre «Nuevo requerimiento» con los datos de este proyecto; al guardarlo, escribe ese N° en el paso 1 de este proyecto.')}</p>`,
+      buttons: [{ label: 'Cancelar' }, { label: 'Ingresar en Requerimientos', value: 'ok', primary: true }]
+    });
+    if (v === 'ok') ingresarEnPortal(datosParaPortal(p, null));
+    return false;
+  }
+
   const nombreSeguro = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 _.-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
   /* La evaluación de costos toma su N° del Control de Documentos sola, al elegir la carpeta de la
      oferta (pedido del usuario, 2026-10-02): al crear o duplicar el presupuesto con carpeta, al
@@ -5601,8 +6430,8 @@
     const caja = $('#compartida'), linea = $('#compartida-linea');
     const pie = $('#footer-datos');
     if (pie) pie.textContent = compartiendo()
-      ? 'Los proyectos se guardan en este navegador y en la carpeta del equipo, en la biblioteca «Formulación de proyectos» de OneDrive.'
-      : 'Los proyectos se guardan en este navegador: descárgalos para el equipo o respáldalos con «Exportar Excel».';
+      ? 'Los proyectos se guardan en la carpeta del equipo'
+      : 'Los proyectos se guardan solo en este navegador';
     const prob = problemaCompartida();
     if (prob !== problemaPintado) { problemaPintado = prob; if (!state.project && $('#list-body')) refreshList(); }
     if (!caja || !linea) return;
@@ -5614,7 +6443,7 @@
     } else if (!e.conectada) {
       html = notaCompartida(e.movida
         ? `<strong>La carpeta del equipo cambió de lugar.</strong> Vuelve a conectarla eligiendo la biblioteca <strong>Formulación de proyectos - Documentos</strong> de tu OneDrive.${cuantos}`
-        : `<strong>Los proyectos se guardan en la carpeta del equipo.</strong> Conecta la biblioteca <strong>Formulación de proyectos - Documentos</strong> de tu OneDrive: ahí quedan los tuyos y aparecen los de tus colegas.${cuantos}`,
+        : `<strong>Conecta la biblioteca Formulación de proyectos - Documentos</strong> para guardar tus proyectos y ver los de tus colegas.${cuantos}`,
         `<button type="button" class="btn btn-sm" data-act="compartir">${ICON.folder}Conectar carpeta</button>${pend ? BTN_DESCARGAR() : ''}`);
     } else if (e.permiso !== 'granted') {
       html = notaCompartida(`<strong>Proyectos sin guardar en la carpeta del equipo.</strong> El navegador pide permiso una vez por sesión para usar la carpeta «${esc(e.nombre)}».${cuantos}`,
@@ -5822,6 +6651,13 @@
           `<button type="button" class="btn btn-sm" data-act="compartir">${ICON.folder}${prob === 'sin-permiso' ? 'Dar permiso' : 'Conectar carpeta'}</button>${BTN_DESCARGAR(p.uid)}`);
       }
     }
+    // Edición simultánea (2026-11-10): quién más tiene abierto este proyecto
+    const otros = !html && compartiendo() ? QC().editando(p.uid) : [];
+    if (otros.length) {
+      const nombres = Array.from(new Set(otros.map((o) => o.usuario)));
+      html = `<div class="nota editando-nota" role="status"><span><strong>${esc(nombres.join(', '))}</strong> también ${nombres.length === 1 ? 'tiene' : 'tienen'} abierto este proyecto ${
+        info('Pueden trabajar a la vez: los cambios de cada uno se juntan solos al sincronizar (cerca de un minuto). Si los dos cambian el mismo dato, se pregunta cuál dejar.')}</span></div>`;
+    }
     if (el.innerHTML !== html) el.innerHTML = html;
   }
 
@@ -5911,21 +6747,39 @@
       } catch (err) { console.warn('Carpetas de oferta:', err); lista = null; }
     }
     let pl = null;
-    const cargaPlanilla = planillaPublicada().catch(() => null);
-    // Los N° ya pedidos a la Planilla que todavía esperan en el buzón (nuevo-requerimiento): no se repiten
+    const cargaBuzon = Promise.resolve(QI() ? QI().leerBuzon({ tipos: ['nuevo-requerimiento'] }) : []).catch(() => []);
+    // Lo ingresado en Requerimientos del Portal que todavía no llega al Excel ya es un requerimiento, con N° provisorio
+    // (2026-11-11, «Formular →» del Portal): se formula como una fila más. Si dos tomaron el mismo N°, el primero enviado.
+    const delPortal = (m) => ((m && m.fuente) || {}).herramienta === 'portal' && !!(m.requerimiento && m.requerimiento.numero);
+    const cargaPlanilla = Promise.all([planillaPublicada().catch(() => null), cargaBuzon]).then(([m, l]) => {
+      const pend = (l || []).filter(delPortal).sort((a, b) => String((a.origen || {}).enviado || '').localeCompare(String((b.origen || {}).enviado || '')));
+      if (!m || !pend.length) return m;
+      const out = new Map(m);
+      pend.forEach((x) => {
+        const r = x.requerimiento, k = String(r.numero);
+        if (out.has(k)) return;
+        const cierre = r.cierre ? new Date(r.cierre) : null;
+        out.set(k, { numero: k, estado: r.estado || '', titulo: r.titulo || '', ubicacion: r.ubicacion || '', referencia: r.referencia || '',
+          cierre: cierre && !isNaN(cierre) ? cierre : null, presupuesto: typeof r.presupuesto === 'number' && r.presupuesto > 0 ? r.presupuesto : null,
+          evaluador: r.evaluador || '', provisorio: true, pedido: String(x.id || '') });
+      });
+      return out;
+    });
+    // Los N° que el Formulador ya pidió a la Planilla y todavía esperan en el buzón (nuevo-requerimiento): no se repiten
     let reservas = null;      // N° → título; null = todavía no se leen
-    const cargaReservas = Promise.resolve(QI() ? QI().leerBuzon({ tipos: ['nuevo-requerimiento'] }) : []).catch(() => [])
-      .then((l) => new Map((l || []).map((m) => [String((m.requerimiento || {}).numero), String((m.requerimiento || {}).titulo || '')])));
-    let registrar = true;     // «registrar en la Planilla de Ingreso» un proyecto cuyo N° no está en ella (2026-10-26)
+    const cargaReservas = cargaBuzon
+      .then((l) => new Map((l || []).filter((m) => !delPortal(m)).map((m) => [String((m.requerimiento || {}).numero), String((m.requerimiento || {}).titulo || '')])));
+    // Desde el 2026-11-12 el Formulador no pide N° a la Planilla (plan «N° de requerimiento sin choques», fase 1): un
+    // requerimiento nuevo se ingresa en el Portal («Ingresar en Requerimientos»), que es el único que da N°.
     const pedirIniciales = !yo();
     let opcion = '';      // la opción elegida a mano ('crear' | 'usar' | 'ninguna'); '' = la propuesta
     let autoTit = '';
     const prom = ask({
       title: o.encabezado || 'Nuevo proyecto',
       wide: true,
-      body: `<p>${o.texto || 'El N° de requerimiento y el nombre forman el código del proyecto, «N°. Nombre», igual al nombre de la carpeta de su oferta.'}</p>
+      body: `${o.texto ? `<p>${o.texto}</p>` : ''}
         <div class="fila-campos np-campos">
-          <div class="campo"><label for="np-num">N° de requerimiento <span class="opc">(Planilla de Ingreso)</span></label>
+          <div class="campo"><label for="np-num">N° de requerimiento <span class="opc">(Planilla de Ingreso)</span> ${info('El N° de requerimiento y el nombre forman el código del proyecto, «N°. Nombre», igual al nombre de la carpeta de su oferta.')}</label>
             <div class="combo"><input class="input" id="np-num" inputmode="numeric" maxlength="6" autocomplete="off" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" placeholder="Ej.: 312" value="${esc(o.numero || '')}"><button type="button" class="combo-btn" data-picker="combo" tabindex="-1" aria-label="Ver los requerimientos de la planilla">${ICON.caret}</button></div></div>
           <div class="campo"><label for="np-tit">Nombre del proyecto</label>
             <input class="input" id="np-tit" maxlength="100" autocomplete="off" placeholder="Ej.: Calefacción gimnasio municipal" value="${esc(o.nombre || '')}"></div>
@@ -5945,37 +6799,42 @@
     const libre = () => (pl && reservas && QH() ? QH().siguienteNumero(pl.keys(), (lista || []).map((c) => c.numero), reservas.keys(),
       S.all().map((p) => QH().reqDe(p))) : null);
     // Lo que se haría con lo escrito: el nombre (y código), la carpeta que ya existe y si se puede crear.
-    // n0: el N° escrito; n: el del proyecto (sin N° y con «registrar», el siguiente libre).
+    // n0: el N° escrito, que es también el del proyecto (sin N°, el código es solo el nombre).
     const estado = () => {
       const n0 = num.value.trim(), t = tit.value;
       const r = pl && n0 ? pl.get(String(parseInt(n0, 10))) || null : null;
       const lib = libre();
       const reservado = n0 && reservas ? reservas.get(String(parseInt(n0, 10))) : undefined;
-      const puedeRegistrar = !!t.trim() && !r && reservado === undefined && (!!n0 || !!lib);
-      const n = n0 || (registrar && puedeRegistrar ? String(lib) : '');
+      const n = n0;
       const nombre = QO() ? QO().nombreOferta(n, t) : String(t || '').trim();
       const k = nfcLower(nombre);
       const existente = (lista || []).find((c) => n && c.numero === n) || (k ? (lista || []).find((c) => nfcLower(c.nombre) === k) : null) || null;
       let error = '';
       if (!existente && t.trim() && lista) { try { QO().nombreCarpetaNueva(n, t, lista); } catch (err) { error = err.message; } }
-      return { n, n0, t: String(t || '').replace(/\s+/g, ' ').trim(), nombre, existente, error, r, lib, reservado, puedeRegistrar };
+      return { n, n0, t: String(t || '').replace(/\s+/g, ' ').trim(), nombre, existente, error, r, lib, reservado };
     };
+    const BTN_PORTAL = `<button class="link-btn np-portal" value="portal">Ingresar en Requerimientos</button>`;
     const radio = (valor, sel, html, dis) => `<label class="np-op${dis ? ' dis' : ''}"><input type="radio" name="np-op" value="${valor}" ${sel ? 'checked' : ''} ${dis ? 'disabled' : ''}><span>${html}</span></label>`;
     const pintar = () => {
       const e = estado();
       const codigo = e.existente ? e.existente.nombre : e.nombre;
-      cod.innerHTML = codigo ? `Código del proyecto: <b class="code-badge">${esc(codigo)}</b>${e.existente ? ' <span class="muted">· el nombre de la carpeta que ya existe</span>' : !e.n0 && e.n ? ' <span class="muted">· con el N° que se registra en la Planilla</span>' : ''}`
+      cod.innerHTML = codigo ? `Código del proyecto: <b class="code-badge">${esc(codigo)}</b>${e.existente ? ' <span class="muted">· el nombre de la carpeta que ya existe</span>' : ''}`
         : '<span class="muted">Escribe el nombre: con el N°, el código queda «N°. Nombre».</span>';
       let planilla = '';
-      if (pl && e.r) planilla = `<span class="np-pl">Planilla de Ingreso, N° ${esc(e.n0)}: ${esc(e.r.titulo || 'sin título')}${e.r.estado ? ` · ${esc(e.r.estado)}` : ''}</span>`;
-      else if (pl && e.reservado !== undefined) planilla = `<span class="np-pl err">El N° ${esc(e.n0)} ya se pidió a la Planilla de Ingreso para «${esc(e.reservado || 'otro proyecto')}» y espera que se escriba.${e.lib ? ` El siguiente libre es el ${e.lib}.` : ''}</span>`;
-      else if (pl && e.puedeRegistrar) {
-        const que = e.n0 ? `El N° ${esc(e.n0)} no está en la Planilla de Ingreso: registrarlo` : `Sin N° de requerimiento: registrar el proyecto en la Planilla de Ingreso como <b>N° ${e.lib}</b>`;
-        planilla = `<label class="np-reg"><input type="checkbox" id="np-reg" ${registrar ? 'checked' : ''}><span>${que}, con Estado «Evaluación». Se escribe sola en unos minutos.</span></label>`;
-      } else if (pl && e.n0) planilla = `<span class="np-pl err">El N° ${esc(e.n0)} no está en la Planilla de Ingreso.</span>`;
-      else if (pl && e.lib && !e.t) planilla = `<span class="np-pl">Sin N° de requerimiento, el proyecto se registra en la Planilla de Ingreso como N° ${e.lib}.</span>`;
+      const nuevoEnPortal = info('Los requerimientos se ingresan solo en Requerimientos del Portal, que les da su N°: así dos personas no toman el mismo. Se abre «Nuevo requerimiento» con este nombre; al guardarlo, vuelve con «Formular →».');
+      if (pl && e.r) planilla = `<span class="np-pl">Requerimientos, N° ${esc(e.n0)}${e.r.provisorio ? ' (recién ingresado)' : ''}: ${esc(e.r.titulo || 'sin título')}${e.r.estado ? ` · ${esc(e.r.estado)}` : ''}</span>`;
+      else if (pl && e.reservado !== undefined) planilla = `<span class="np-pl err">El N° ${esc(e.n0)} ya se pidió a la Planilla de Ingreso para «${esc(e.reservado || 'otro proyecto')}» y espera que se escriba.</span>`;
+      else if (pl && e.n0) planilla = `<span class="np-pl err">El N° ${esc(e.n0)} no está en Requerimientos. ${BTN_PORTAL} ${nuevoEnPortal}</span>`;
+      // Un N° escrito tiene que existir en Requerimientos (o estar recién ingresado): el Formulador ya no los crea
+      boton.disabled = !!(pl && e.n0 && !e.r);
+      // Sin N° no se crea ninguna formulación (2026-11-12, pedido del usuario): ni con carpeta ni «sin carpeta». El botón
+      // lleva a Requerimientos del Portal, igual que «Ingresar en Requerimientos».
+      const sinN = !e.n0;
+      boton.textContent = sinN ? 'Ingresar en Requerimientos' : 'Crear proyecto';
       let html;
-      if (sinNavegador) {
+      if (sinN) {
+        html = `<p class="np-nota np-sin-n">Sin N° de requerimiento: primero se ingresa en Requerimientos del Portal, que le da su N°. ${nuevoEnPortal}</p>`;
+      } else if (sinNavegador) {
         html = `<p class="np-nota">Este navegador no puede crear carpetas: usa Chrome o Edge de escritorio. El proyecto se crea sin carpeta y la eliges después.</p>`;
         opcion = 'ninguna';
       } else if (e.existente) {
@@ -5986,7 +6845,10 @@
         const puede = !!e.t && !e.error;
         // Sin la biblioteca conectada («Trabajar sin la carpeta») se propone seguir sin carpeta
         const crear = puede && (opcion === 'crear' || (!opcion && !!lista));
-        html = radio('crear', crear, puede ? `Sí, crear <b>«${esc(e.nombre)}»</b> en la biblioteca <b>Formulación de proyectos</b>, junto a las ofertas en curso` : 'Sí, crear la carpeta con el N° y el nombre', !puede)
+        // N° provisorio (todavía en el buzón): la carpeta espera a que la Planilla lo confirme, para no nacer con un N° ajeno
+        const prov = !!(e.r && e.r.provisorio);
+        html = radio('crear', crear, puede ? (prov ? `Sí, crear <b>«${esc(e.nombre)}»</b> cuando la Planilla confirme el N° ${info('El N° ' + e.n + ' acaba de ingresarse en Requerimientos y aún no llega al Excel. Si otro requerimiento lo tomó antes, el Excel le da otro N°: la carpeta se crea con el N° definitivo y el código del proyecto se corrige solo.')}`
+          : `Sí, crear <b>«${esc(e.nombre)}»</b> en la biblioteca <b>Formulación de proyectos</b>, junto a las ofertas en curso`) : 'Sí, crear la carpeta con el N° y el nombre', !puede)
           + radio('ninguna', !crear, 'No, sin carpeta por ahora')
           + (e.error ? `<p class="np-nota err">${esc(e.error)}</p>` : '')
           + (!lista ? '<p class="np-nota">Al crear el proyecto se pide conectar la biblioteca <b>Formulación de proyectos - Documentos</b> (una vez por navegador).</p>' : '');
@@ -6019,7 +6881,6 @@
     tit.addEventListener('input', () => { pintar(); });
     ops.addEventListener('change', (ev) => {
       if (ev.target.name === 'np-op') opcion = ev.target.value;
-      if (ev.target.id === 'np-reg') { registrar = ev.target.checked; pintar(); const c = $('#np-reg'); if (c) c.focus(); }
     });
     // Enter crea el proyecto (sin él, el formulario lo tomaría como el primer botón: cerrar)
     $('#modal .modal-body').addEventListener('keydown', (ev) => {
@@ -6040,13 +6901,16 @@
     });
     pintar();
     (num.value ? tit : num).focus();
-    cargaPlanilla.then((m) => { pl = m; if (m && $('#np-num') === num) { desdePlanilla(); pintar(); } });
+    // Una Planilla vacía es una que no se pudo leer (sin la carpeta del equipo): el N° escrito no se puede revisar y se acepta
+    cargaPlanilla.then((m) => { pl = m && m.size ? m : null; if (pl && $('#np-num') === num) { desdePlanilla(); pintar(); } });
     cargaReservas.then((m) => { reservas = m; if ($('#np-num') === num) pintar(); });
     const v = await prom;
     const e = estado();
     delete combos['np-num'];
     if (v === 'elegir') return { elegir: true, numero: e.n0, titulo: e.t };
+    if (v === 'portal') return { portal: true, titulo: e.t };
     if (v !== 'ok') return null;
+    if (!e.n0) return { portal: true, titulo: e.t };
     pl = pl || await cargaPlanilla;
     const r = pl && e.n ? pl.get(String(parseInt(e.n, 10))) || null : null;
     const iniciales = pedirIniciales && QU() ? QU().valido(iniEl.value) : '';
@@ -6055,37 +6919,47 @@
     return {
       crear: !e.existente && marcada === 'crear' && !!e.t && !e.error,
       carpeta: e.existente && marcada === 'usar' ? e.existente : null,
-      numero: e.n, titulo: e.t, req: r, iniciales,
-      // Se pide la fila solo con la Planilla leída: sin ella no se sabe qué N° está libre
-      registrar: !r && registrar && e.puedeRegistrar && !!e.n
+      numero: e.n, titulo: e.t, req: r, iniciales
     };
   }
 
-  /* Pide a la Planilla de Ingreso la fila del proyecto nuevo (mensaje nuevo-requerimiento, 2026-10-26), con el
-     formato de las demás: Estado «Evaluación», Canal «Otro» (o «Mercado Público» con ID de licitación),
-     Capt. quien lo crea, Eval. el responsable, «-» sin referencia y la Apertura de hoy. Devuelve si se pidió.
-     El ID y el presupuesto, solo si su categoría los lleva (2026-10-27). */
-  async function registrarEnPlanilla(p, numero, op) {
-    const par = p.parametros || {};
-    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const cierre = op && /^\d{4}-\d{2}-\d{2}/.test(String(op.cierre || '')) ? String(op.cierre).slice(0, 16) : '';
-    const id = S.conId(p) ? String(p.idLicitacion || '').trim() : '';
-    const datos = {
-      numero, titulo: p.titulo || '', estado: 'Evaluación', canal: id ? 'Mercado Público' : 'Otro',
-      captador: yo() || p.responsable || '', evaluador: p.responsable || yo() || '',
-      ubicacion: p.ubicacion || '', referencia: id || '-', apertura: iso(new Date()), cierre,
-      presupuesto: S.conPresupuesto(p) && par.presupuestoIncluyeIva && num(par.presupuestoMaximo) > 0 ? num(par.presupuestoMaximo) : null
-    };
-    try {
-      const m = QH().mensajeNuevoRequerimiento(p, datos, usuarioActual(p));
-      await QH().enviar(m);
-      p.vinculos = Object.assign({}, p.vinculos, { planilla: Object.assign({}, (p.vinculos || {}).planilla, { registro: { id: m.id, fecha: m.origen.enviado, numero: Number(numero) } }) });
-      S.upsert(p);
-      return true;
-    } catch (err) {
-      toast(`No se pudo pedir el registro en la Planilla de Ingreso: ${(err && err.message) || err}. Pásalo a mano con el N° ${numero}.`, true, 9000);
-      return false;
+  /* «Ingresar en Requerimientos» (2026-11-12, plan «N° de requerimiento sin choques», fase 1). El Formulador ya no pide
+     N° a la Planilla (antes: registrarEnPlanilla, mensaje nuevo-requerimiento): el requerimiento se ingresa en el Portal,
+     el único que da N°, con «Nuevo requerimiento» ya llenado con lo que se sabe. Dentro del Portal se le manda un
+     mensaje; abierto suelto, se abre el Portal con los datos en la dirección. Se vuelve con «Formular →». */
+  const PORTAL = TABLEROS + 'portal/';
+  function datosParaPortal(p, op) {
+    const d = { titulo: String((p && p.titulo) || '').trim() };
+    if (p && p.cliente) d.cliente = String(p.cliente);
+    if (p && p.ubicacion) d.ubicacion = String(p.ubicacion);
+    if (p && p.responsable && QU() && QU().valido(p.responsable)) d.evaluador = p.responsable;
+    const id = p && S.conId(p) ? String(p.idLicitacion || '').trim() : '';
+    if (id) { d.referencia = id; d.canal = 'Mercado Público'; }
+    const par = (p && p.parametros) || {};
+    if (p && S.conPresupuesto(p) && monedaDe(p) === 'CLP' && par.presupuestoIncluyeIva && num(par.presupuestoMaximo) > 0) d.presupuesto = num(par.presupuestoMaximo);
+    if (op && QOp()) {
+      const c = QOp().campos(op);
+      Object.assign(d, { titulo: d.titulo || c.titulo || '', canal: 'Mercado Público' });
+      if (c.cliente) d.cliente = c.cliente;
+      if (c.ubicacion) d.ubicacion = c.ubicacion;
+      if (c.idLicitacion) d.referencia = c.idLicitacion;
+      if (c.presupuesto > 0) d.presupuesto = Math.round(c.presupuesto);
+      if (/^\d{4}-\d{2}-\d{2}/.test(String(op.cierre || ''))) d.cierre = String(op.cierre).slice(0, 16);
     }
+    const est = p && p.estado && QH() ? QH().cambiosParaPlanilla(p, 0) : null;     // Enviada → Ofertado, etc.
+    if (est && est.estado) d.estado = est.estado;
+    return d;
+  }
+  function ingresarEnPortal(datos) {
+    try {
+      const top = window.top;
+      if (top !== window && top.location.origin === location.origin && /\/portal\//.test(top.location.pathname)) {
+        top.postMessage({ tipo: 'quempin-nuevo-requerimiento', datos }, location.origin);
+        toast('Ingrésalo en «Nuevo requerimiento» del Portal; después vuelve con «Formular →».', false, 7000);
+        return;
+      }
+    } catch (e) { /* el Portal es de otro sitio: se abre aparte */ }
+    window.open(PORTAL + '#/planilla?nuevo=' + encodeURIComponent(JSON.stringify(datos)), '_blank', 'noopener');
   }
   const nfcLower = (s) => String(s || '').normalize('NFC').toLowerCase();
 
@@ -6096,6 +6970,7 @@
     const op = o.op || null;
     let d = await dialogoNuevo(o);
     if (!d) return;
+    if (d.portal) { ingresarEnPortal(datosParaPortal({ titulo: d.titulo }, op)); return; }
     let sel;
     if (d.elegir) {
       // El selector de siempre, con lo que ya se escribió
@@ -6106,9 +6981,13 @@
       }, op ? opcionesOportunidad(op) : {}));
       if (!sel) return;
       d = { numero: sel.req ? String(sel.req.numero) : sel.carpeta ? '' : d.numero, titulo: sel.carpeta ? '' : d.titulo, req: sel.req || null };
+      // Una carpeta sin N° de Requerimientos tampoco forma un proyecto: se ingresa primero en el Portal
+      if (!d.numero) { ingresarEnPortal(datosParaPortal({ titulo: d.titulo || (sel.carpeta && (sel.carpeta.titulo || sel.carpeta.nombre)) || '' }, op)); return; }
     } else {
       let carpeta = d.carpeta;
-      if (d.crear) {
+      if (d.crear && d.req && d.req.provisorio) {
+        d.diferida = true;   // se crea al confirmarse el N° (reconciliarProvisorios)
+      } else if (d.crear) {
         // La carpeta «N°. Nombre» en la raíz de la biblioteca (js/oferta.js crearCarpeta: nunca toca otra)
         if (await asegurarBiblioteca()) {
           try { carpeta = Object.assign(await QO().crearCarpeta(d.numero, d.titulo), { nueva: true }); } catch (err) {
@@ -6121,19 +7000,87 @@
     const np = S.newProject();
     if (d.titulo) np.titulo = d.titulo;
     // El N° escrito une el proyecto con la planilla aunque no tenga carpeta
-    if (d.numero && /^\d{1,6}$/.test(d.numero)) np.vinculos = Object.assign({}, np.vinculos, { requerimiento: { numero: d.numero, titulo: (d.req && d.req.titulo) || '' } });
+    // Con N° provisorio (todavía en el buzón, ingresado en el Portal) guarda el id del pedido: con él se sabrá el N° definitivo
+    if (d.numero && /^\d{1,6}$/.test(d.numero)) np.vinculos = Object.assign({}, np.vinculos, { requerimiento: Object.assign({ numero: d.numero, titulo: (d.req && d.req.titulo) || '' },
+      d.req && d.req.provisorio && d.req.pedido ? { pedido: d.req.pedido } : {},
+      d.diferida ? { carpetaPendiente: { por: yo() || '' } } : {}) });
     enOfertaLocal(np, sel, { datosOferta: true });
     const hechos = op ? QOp().aplicar(np, op, monedaDe(np)) : [];
     if (op) ajustarCodigo(np, d.numero);
     S.upsert(np);
-    // Sin N° en la Planilla de Ingreso: se pide su fila, con el código y los datos ya puestos
-    const registrado = d.registrar ? await registrarEnPlanilla(np, d.numero, op) : false;
     if (sel.carpeta) guardarExcelOferta(np.uid, true);
     goProject(np, 'ficha');
-    const extra = (op ? ` ${textoDesdeOportunidad(hechos)}` : '') + (registrado ? ` Queda registrado en la Planilla de Ingreso como N° ${d.numero} en unos minutos.` : '');
+    const extra = op ? ` ${textoDesdeOportunidad(hechos)}` : '';
     if (sel.carpeta) registrarAlElegirCarpeta(np.uid, `Proyecto ${np.codigo} creado ${sel.carpeta.nueva ? 'con su carpeta nueva' : 'en la carpeta'} «${sel.carpeta.nombre}».${extra}`);
+    else if (d.diferida) toast(`Proyecto ${np.codigo} creado. Su carpeta se crea cuando la Planilla confirme el N° ${d.numero} (unos minutos); puedes formular desde ya.`, false, 7000);
     else toast(`Proyecto ${np.codigo} creado.${extra} Cuando tengas la carpeta de su oferta, elígela desde el aviso de arriba.`, false, 6000);
     setTimeout(() => { const t = $('[data-f="titulo"]'); if (t && !np.titulo) t.focus(); }, 60);
+  }
+
+  /* N° provisorio (2026-11-11, plan «N° de requerimiento sin choques», fase 2). Un proyecto formulado desde un requerimiento
+     recién ingresado en el Portal guarda el id de su pedido (vinculos.requerimiento.pedido). Cuando el Excel lo atiende,
+     su resultado (procesado/) dice el N° definitivo: si es otro (alguien tomó el mismo N° antes), se corrigen el N° y el
+     código «N°. Nombre»; con el N° confirmado se crea la carpeta que esperaba (carpetaPendiente), solo en el navegador de
+     quien creó el proyecto y solo con permiso ya dado (esto corre sin que nadie haga clic). Rechazado o retirado: aviso. */
+  let reconciliando = null, reconciliadoEn = 0;
+  function reconciliarProvisorios(forzar) {
+    if (reconciliando || !QI() || (!forzar && Date.now() - reconciliadoEn < 60000)) return reconciliando;
+    const ps = S.all().filter((p) => p.vinculos && p.vinculos.requerimiento && p.vinculos.requerimiento.pedido);
+    if (!ps.length) return null;
+    reconciliadoEn = Date.now();
+    reconciliando = (async () => {
+      for (const p0 of ps) {
+        if (state.project && state.project.uid === p0.uid && saveTimer) continue;   // con cambios sin guardar: la vuelta siguiente
+        const vr0 = p0.vinculos.requerimiento;
+        const id = typeof vr0.pedido === 'string' ? vr0.pedido : String((vr0.pedido || {}).id || '');
+        const r = await QI().resultadoPorId(id).catch(() => undefined);
+        if (r === undefined || (r && r.estado === 'espera')) continue;
+        const p = S.get(p0.uid);
+        if (!p || !p.vinculos || !p.vinculos.requerimiento || !p.vinculos.requerimiento.pedido) continue;
+        const v = Object.assign({}, p.vinculos.requerimiento);
+        const antes = String(v.numero || '');
+        const ok = r && ['aplicado', 'sin-cambios'].includes(r.estado) && Number.isInteger(r.requerimiento);
+        const n = ok ? String(r.requerimiento) : '';
+        delete v.pedido;
+        const pendiente = v.carpetaPendiente || null;
+        if (!ok) {
+          delete v.carpetaPendiente;
+          v.pedidoFallido = r ? String(r.estado || 'rechazado') : 'retirado';
+        } else v.numero = n;
+        p.vinculos = Object.assign({}, p.vinculos, { requerimiento: v });
+        const cambio = ok && n !== antes;
+        if (cambio) ajustarCodigo(p, n);
+        S.upsert(p);
+        if (state.project && state.project.uid === p.uid) recargarProyecto(S.get(p.uid));
+        if (cambio) toast(`«${p.titulo || p.codigo}»: el N° ${antes} quedó como N° ${n} en la Planilla (otro requerimiento llegó antes). El código ya se corrigió.`, false, 10000);
+        else if (!ok) toast(`«${p.titulo || p.codigo}»: el requerimiento N° ${antes} ${r ? 'no se registró en la Planilla' : 'se retiró en el Portal'}. Revisa su N° en los datos del proyecto.`, true, 10000);
+        if (ok && pendiente && (!pendiente.por || pendiente.por === yo())) await crearCarpetaConfirmada(p.uid, n);
+      }
+    })().catch((e) => console.warn('N° provisorios:', e)).finally(() => { reconciliando = null; });
+    return reconciliando;
+  }
+  async function crearCarpetaConfirmada(uid, n) {
+    const p = S.get(uid);
+    if (!p || !QO() || QO().vinculo(p) || !ofertaActiva()) return false;
+    const e = await QI().estadoBiblioteca().catch(() => ({}));
+    if (!(e.recordada && e.permiso === 'granted')) return false;   // sin permiso no se pregunta en segundo plano: queda pendiente
+    let c;
+    try { c = Object.assign(await QO().crearCarpeta(n, p.titulo), { nueva: true }); } catch (err) {
+      toast(`No se pudo crear la carpeta del N° ${n}: ${(err && err.message) || err}. Elígela desde el aviso del proyecto.`, true, 9000);
+      c = null;
+    }
+    const q = S.get(uid);
+    if (!q) return false;
+    const v = Object.assign({}, q.vinculos.requerimiento);
+    delete v.carpetaPendiente;
+    q.vinculos = Object.assign({}, q.vinculos, { requerimiento: v });
+    if (c) enOfertaLocal(q, { carpeta: c, req: null });
+    S.upsert(q);
+    if (state.project && state.project.uid === uid) recargarProyecto(S.get(uid));
+    if (!c) return false;
+    guardarExcelOferta(uid, true);
+    registrarAlElegirCarpeta(uid, `N° ${n} confirmado: carpeta «${c.nombre}» creada.`);
+    return true;
   }
 
   /* Deja el presupuesto unido a la carpeta elegida. Con datosOferta (presupuesto nuevo), trae
@@ -6309,8 +7256,8 @@
           if (state.project !== p) return;
           const una = sug.length === 1 ? sug[0] : null;
           html = notaOferta(una
-            ? `<strong>¿La carpeta de esta oferta es «${esc(una.nombre)}»?</strong> Ahí queda una copia en Excel del presupuesto, al día con cada cambio.`
-            : '<strong>Guarda el Excel en la carpeta de la oferta.</strong> El proyecto ya queda en el repositorio del equipo; elige la carpeta de su oferta y ahí quedará una copia en Excel, al día con cada cambio.',
+            ? `<strong>¿La carpeta de esta oferta es «${esc(una.nombre)}»?</strong> ${info('Ahí queda una copia en Excel del presupuesto, al día con cada cambio.')}`
+            : `<strong>Guarda el Excel en la carpeta de la oferta.</strong> ${info('El proyecto ya queda en el repositorio del equipo; elige la carpeta de su oferta y ahí quedará una copia en Excel, al día con cada cambio.')}`,
           (una ? `<button type="button" class="btn btn-primario btn-sm" data-act="oferta-usar" data-ruta="${esc(una.id)}">${ICON.folder}Usar esa carpeta</button><button type="button" class="btn btn-sm" data-act="oferta-elegir">Elegir otra</button>`
             : `<button type="button" class="btn btn-primario btn-sm" data-act="oferta-elegir">${ICON.folder}Elegir carpeta</button>`) + omitir);
         }
@@ -6598,7 +7545,6 @@
     };
   }
   const textoDesdeOportunidad = (hechos) => (hechos.length ? `Desde Mercado Público: ${hechos.join(', ')}.` : 'Los datos ya venían de la Planilla de Ingreso.');
-  const textoCreadoDesdeOportunidad = (np, hechos) => `Proyecto ${np.codigo} creado. ${textoDesdeOportunidad(hechos)}`;
 
   /* «Crear el proyecto» del aviso: el mismo camino que «Nuevo proyecto», y después los datos de la
      oportunidad en lo que la planilla y la carpeta dejaron vacío */
@@ -6645,7 +7591,10 @@
 
   // Arranque: los proyectos se comparten por la carpeta de OneDrive si este navegador lo activó,
   // y el Excel de cada uno se mantiene al día en la carpeta de su oferta.
-  if (QC()) QC().iniciar();
+  if (QC()) { QC().iniciar(); QC().alAbrir(() => (state.project ? state.project.uid : null)); }
   if (QO()) QO().iniciar();
   route();
+  // N° provisorios: al abrir y cada minuto (además de cada vuelta de la carpeta compartida)
+  setTimeout(() => reconciliarProvisorios(true), 1500);
+  setInterval(() => { if (document.visibilityState === 'visible') reconciliarProvisorios(); }, 60000);
 })();
