@@ -56,6 +56,17 @@ check('sin números ni unidad se omite; «Total» también', r.filas.length === 
 check('texto vacío', G.interpretar('').filas.length === 0 && G.interpretar('  \n ').filas.length === 0);
 check('cantidad 0 o negativa queda en 1; costo negativo en 0', (() => { const x = G.interpretar('A (ficticio)\t0\t-5').filas[0]; return x.cantidad === 1 && x.costoUnitario === 0; })(), G.interpretar('A (ficticio)\t0\t-5'));
 
+// filasTraidas: lo que el Portal manda de la cotización del Cotizador Histórico (viene de otra página)
+const T = G.filasTraidas;
+check('filas traídas: pasa lo que está bien', J(T([{ descripcion: ' Codo (ficticio) ', unidad: 'mts', cantidad: 2.5, costoUnitario: 1190, lista: 'equipos' }])) === J([{ descripcion: 'Codo (ficticio)', unidad: 'm', cantidad: 2.5, costoUnitario: 1190, lista: 'equipos' }]));
+check('filas traídas: sin lista o mala, nada', T(undefined).length === 0 && T('a').length === 0 && T({}).length === 0 && T([]).length === 0);
+check('filas traídas: sin descripción se omite', T([null, 5, {}, { descripcion: '  ' }, { descripcion: 7 }]).length === 0);
+check('filas traídas: unidad, cantidad y costo inválidos quedan por omisión', J(T([{ descripcion: 'A', unidad: 3, cantidad: -1, costoUnitario: '9' }])[0]) === J({ descripcion: 'A', unidad: 'Un.', cantidad: 1, costoUnitario: 0, lista: 'materiales' }));
+check('filas traídas: sin NaN ni infinito', (() => { const x = T([{ descripcion: 'A', cantidad: NaN, costoUnitario: Infinity }])[0]; return x.cantidad === 1 && x.costoUnitario === 0; })());
+check('filas traídas: a mano de obra no (no tiene esas columnas)', T([{ descripcion: 'A', lista: 'manoObra' }])[0].lista === 'materiales');
+check('filas traídas: a las tres tablas', ['materiales', 'equipos', 'otros'].every((l) => T([{ descripcion: 'A', lista: l }])[0].lista === l));
+check('filas traídas: máximo 500 y descripción acotada', T(Array.from({ length: 600 }, () => ({ descripcion: 'x'.repeat(300) }))).length === 500 && T([{ descripcion: 'x'.repeat(300) }])[0].descripcion.length === 200);
+
 results.forEach((x) => console.log(x));
 const fallas = results.filter((x) => x.startsWith('FAIL')).length;
 console.log(`\n${results.length - fallas}/${results.length} OK`);
