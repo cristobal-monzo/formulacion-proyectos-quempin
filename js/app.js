@@ -1627,7 +1627,7 @@
       const nErr = r.warnings.filter((w) => w.level === 'error').length;
       const s = (recorridoDe(p, r) || {}).siguiente;
       const chipAlertas = nAlert ? `<span class="chip ${nErr ? 'bad' : 'warn'}" title="${plural(nAlert, 'alerta')}">${nErr ? '✖' : '▲'} ${nAlert}</span>` : '';
-      return `<tr class="clickable" data-open="${p.uid}" data-destino="${destinoDe(p, r)}" tabindex="0" aria-label="Abrir ${esc(p.codigo)} ${esc(p.titulo || 'Sin título')}${s ? `. ${esc(s.corto)}` : ''}">
+      return `<tr class="clickable" data-open="${p.uid}" data-destino="${destinoDe(p, r)}" tabindex="0" title="Ctrl+clic: abrir en otra pestaña" aria-label="Abrir ${esc(p.codigo)} ${esc(p.titulo || 'Sin título')}${s ? `. ${esc(s.corto)}` : ''}">
         <td class="nowrap code"><span class="code-badge" title="${esc(p.codigo || '')}">${esc(p.codigo || '—')}</span><span class="ver">v${esc(p.version)}</span>${chipAlertas ? `<div class="en-linea l2">${chipAlertas}</div>` : ''}</td>
         <td class="col-titulo"><div class="proj-title">${esc(p.titulo || 'Sin título')}</div><div class="proj-sub">${esc([S.tipoProyectoDe(p), S.categoriaDe(p), p.cliente, p.ubicacion].filter(Boolean).join(' · ') || '—')}</div>
           <div class="proj-sub en-linea l1">${esc(p.responsable ? `Responsable: ${p.responsable}` : 'Sin responsable')}<span class="en-linea l2"> · ${esc(fechaCorta(p.fecha))}</span></div>${carpetaCorta(p)}${aqui.has(p.uid) ? '<span class="chip warn solo-aqui" title="No está en la carpeta del equipo">Solo en este navegador</span>' : ''}</td>
@@ -3319,13 +3319,19 @@
       if (b) { e.preventDefault(); openPicker(b); return; }
     }
     // Filas del listado: Enter abre el proyecto
-    if (e.key === 'Enter' && el.matches && el.matches('tr[data-open]')) { location.hash = `#/p/${el.dataset.open}/${el.dataset.destino || 'ficha'}`; return; }
+    if (e.key === 'Enter' && el.matches && el.matches('tr[data-open]')) { abrirFila(el, e.ctrlKey || e.metaKey); return; }
     if ((e.key === 'Enter' || e.key === ' ') && el.matches && el.matches('th[data-sort]')) { e.preventDefault(); sortBy(el.dataset.sort); return; }
-    // Enter: baja a la fila siguiente; en la última fila agrega una nueva (excepto en Resumen)
+    // Enter: baja a la fila siguiente; en la última fila agrega una nueva (excepto en Resumen).
+    // Shift+Enter: sube a la fila anterior, como en Excel (pedido de LC, 2026-11-24); en la primera no hace nada.
     if (e.key !== 'Enter' || !el.dataset || !el.dataset.list || el.tagName !== 'INPUT' || el.type === 'radio' || el.type === 'checkbox') return;
     e.preventDefault();
     const rows = $$('tr[data-row]', $('#tab-body')).filter((tr) => $(`[data-k="${el.dataset.k}"]`, tr));
     const idx = rows.indexOf(el.closest('tr'));
+    if (e.shiftKey) {
+      const prev = idx > 0 ? $(`[data-k="${el.dataset.k}"]`, rows[idx - 1]) : null;
+      if (prev) { prev.focus(); if (prev.select) prev.select(); }
+      return;
+    }
     if (idx >= 0 && idx < rows.length - 1) {
       const next = $(`[data-k="${el.dataset.k}"]`, rows[idx + 1]);
       if (next) { next.focus(); if (next.select) next.select(); }
@@ -3644,7 +3650,18 @@
     const btn = e.target.closest('[data-act]');
     if (btn && !btn.disabled) { doAct(btn.dataset.act, btn.dataset, btn); return; }
     const tr = e.target.closest('tr[data-open]');
-    if (tr && !e.target.closest('a, button, input, select')) location.hash = `#/p/${tr.dataset.open}/${tr.dataset.destino || 'ficha'}`;
+    if (tr && !e.target.closest('a, button, input, select')) abrirFila(tr, e.ctrlKey || e.metaKey);
+  });
+  /* Un proyecto de la lista: en esta pestaña, o en otra del navegador con Ctrl+clic, Cmd+clic o el botón
+     del medio (pedido de LC, 2026-11-27: tener varios proyectos abiertos a la vez). */
+  function abrirFila(tr, nueva) {
+    const hash = `#/p/${tr.dataset.open}/${tr.dataset.destino || 'ficha'}`;
+    if (nueva) window.open(location.pathname + location.search + hash, '_blank', 'noopener');
+    else location.hash = hash;
+  }
+  document.addEventListener('auxclick', (e) => {
+    const tr = e.button === 1 && e.target.closest('tr[data-open]');
+    if (tr && !e.target.closest('a, button, input, select')) { e.preventDefault(); abrirFila(tr, true); }
   });
 
   async function doAct(act, d, btn) {

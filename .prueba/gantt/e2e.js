@@ -194,6 +194,18 @@ const texto = (page, sel) => page.$eval(sel, (e) => e.textContent.replace(/\s+/g
     await elegir('Convertir en hito');
     await wait(300);
     check('convertir en hito', (await filas())[3].dias === 'hito');
+    // Subir y Bajar a la vista en la fila, sin abrir el menú ⋯ (2026-12-18)
+    await page.hover(`tr[data-row="${t5}"]`);
+    await page.click(`[data-mover="abajo"][data-uid="${t5}"]`);
+    await wait(300);
+    f = await filas();
+    check('la flecha ↓ de la fila baja la tarea', f[4].uid === t5, f.map((x) => x.nombre));
+    check('la ↓ de la última fila y la ↑ de la primera están desactivadas',
+      await page.evaluate((u) => document.querySelector(`[data-mover="abajo"][data-uid="${u}"]`).disabled, t5)
+      && await page.evaluate((u) => document.querySelector(`[data-mover="arriba"][data-uid="${u}"]`).disabled, f[0].uid));
+    await page.click(`[data-mover="arriba"][data-uid="${t5}"]`);
+    await wait(300);
+    check('la flecha ↑ la devuelve', (await filas())[3].uid === t5);
 
     // 10. PDF y Excel descargados de verdad
     const [descarga] = await Promise.all([page.waitForEvent('download'), page.click('[data-act="g-pdf"]')]);

@@ -109,6 +109,12 @@ const editar = async (page, sel, valor) => { await page.fill(sel, valor); await 
     await page.click('[data-act="add-row"][data-list="partidas"]');
     await editar(page, '[data-list="partidas"][data-k="descripcion"]', 'Instalación de prueba');
     await editar(page, '[data-list="partidas"][data-k="cantidad"]', '1');
+    // Shift+Enter sube una casilla, como en Excel (2026-12-18): en la primera fila no agrega otra (Enter sí la agregaría)
+    await page.focus('[data-list="partidas"][data-k="descripcion"]');
+    await page.keyboard.press('Shift+Enter');
+    await wait(200);
+    check('Shift+Enter en la primera fila no agrega una fila ni pierde el foco',
+      (await page.$$('[data-list="partidas"][data-k="descripcion"]')).length === 1 && await page.evaluate(() => document.activeElement.dataset.k === 'descripcion'));
     await page.goto(`${BASE}#/p/${uid}/materiales`);
     await page.click('[data-act="add-row"][data-list="materiales"]');
     await editar(page, '[data-list="materiales"][data-k="descripcion"]', 'Cañería de prueba');

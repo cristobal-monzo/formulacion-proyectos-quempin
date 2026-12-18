@@ -134,6 +134,14 @@ html[data-en-portal] .g-pagina { padding-top: 6px; }
 @media (max-width: 640px) {
   .g-cab-acc { justify-content: flex-start; }
 }
+/* Subir y Bajar a la vista en la fila (pedido de LC, 2026-11-27): aparecen al pasar el mouse o con el foco;
+   en pantallas táctiles quedan siempre visibles. El espacio se guarda para que la fila no salte. */
+.g-mover { display: inline-flex; gap: 2px; margin-right: 2px; opacity: 0; transition: opacity .12s; }
+.g-mover .icon-btn { width: 26px; height: 26px; }
+.g-mover .icon-btn:disabled { opacity: .3; cursor: default; }
+tr:hover .g-mover, tr:focus-within .g-mover { opacity: 1; }
+@media (hover: none) { .g-mover { opacity: 1; } }
+@media print { .g-mover { display: none; } }
 /* En el teléfono los campos de la carta van de a uno (el Formulador los pone de a dos: aquí el calendario no cabe) */
 @media (max-width: 600px) {
   .g-pagina .fila-campos .campo { grid-column: 1 / -1; }

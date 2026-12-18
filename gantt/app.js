@@ -528,7 +528,8 @@
         <td data-label="Avance %" class="num g-opc tercio">${grupo ? `<span class="g-calc" data-gc="av:${t.uid}" data-tip="<b>Tarea principal</b>Su avance sale de sus subtareas, ponderado por sus días"></span>` : hito ? '' : `<input class="ci num w-xs" type="number" min="0" max="100" step="5" inputmode="numeric" data-g="avance" data-gt="${t.uid}" value="${esc(t.avance || 0)}" aria-label="Avance de la tarea ${n}, en porcentaje">`}</td>
         <td data-label="Inicio" class="calc tercio" data-gc="ini:${t.uid}"></td>
         <td data-label="Término" class="calc tercio" data-gc="fin:${t.uid}"></td>
-        <td class="cell-actions"><button type="button" class="icon-btn" data-menu="tarea" data-uid="${t.uid}" aria-haspopup="menu" aria-expanded="false" aria-label="Acciones de la tarea ${n}" title="Acciones de la tarea ${n}">${ICON.more}</button></td>
+        <td class="cell-actions"><span class="g-mover">${[[-1, 'arriba', 'Subir', ICON.up], [1, 'abajo', 'Bajar', ICON.down]].map(([dir, k, txt, ic]) =>
+          `<button type="button" class="icon-btn" data-mover="${k}" data-uid="${t.uid}" ${destino(g.tareas, i, dir) < 0 ? 'disabled' : ''} aria-label="${txt} la tarea ${n}${grupo ? ', con sus subtareas' : ''}" title="${txt}${grupo ? ' (con sus subtareas)' : ''}">${ic}</button>`).join('')}</span><button type="button" class="icon-btn" data-menu="tarea" data-uid="${t.uid}" aria-haspopup="menu" aria-expanded="false" aria-label="Acciones de la tarea ${n}" title="Acciones de la tarea ${n}">${ICON.more}</button></td>
       </tr>`;
     }).join('');
     const vacio = `<div class="g-vacio">
@@ -1309,6 +1310,9 @@
   document.addEventListener('click', (e) => {
     const mb = e.target.closest('[data-menu]');
     if (mb) { if (P && P.anchor === mb) closePop(); else if (mb.dataset.menu === 'carta') menuCarta(mb); else menuTarea(mb); return; }
+    // Subir y Bajar a la vista en la fila (pedido de LC, 2026-11-27), además del menú ⋯
+    const mv = e.target.closest('[data-mover]');
+    if (mv) { if (!mv.disabled) accionTarea(mv.dataset.mover === 'arriba' ? 'mover-arriba' : 'mover-abajo', mv.dataset.uid); return; }
     const gb = e.target.closest('#g-lienzo [data-uid]');
     // En el espacio de tiempo, la franja de la fila no lleva a la fila: ahí se dibuja una tarea nueva
     if (gb && gb.classList.contains('g-banda')) { const pl = puntoLamina(e); if (pl && pl.d !== null) return; }
