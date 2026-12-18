@@ -116,6 +116,21 @@
      la Planilla: lo que ya muestra no se pide.
      → [{ numero, titulo, enPlanilla, estadoPlanilla, campos: [{ campo, titulo, valor, actual, fuente }],
           alDia, mensajes, ultimo }]   (campos = lo que falta escribir) */
+  /* Reglas del usuario (2026-12-18), las mismas de objetivo_sugerencia en requerimientos.py:
+     - «siempre que un valor sea adjudicado, el valor ofertado será el mismo»: con valor adjudicado
+       (sugerido o ya en la Planilla) el ofertado que se pide es ese, y un adjudicado pide también el ofertado;
+     - un «Ofertado» o «Adjudicado» sugerido sobre un proyecto que la Planilla ya muestra «Adjudicado» o
+       «Cerrado» no se pide: el estado queda como está y no aparece como pendiente. */
+  const GANADOS = ['adjudicado', 'cerrado'];
+  function aplicarReglas(ultimo, r) {
+    const vacio = (x) => x === null || x === undefined || x === '';
+    let adj = ultimo.valorAdjudicado ? ultimo.valorAdjudicado.valor : null;
+    if (vacio(adj) && r) adj = r.valorAdjudicado;
+    const base = ultimo.valorAdjudicado || ultimo.valorOfertado;
+    if (!vacio(adj) && base) ultimo.valorOfertado = { valor: adj, m: base.m };
+    const est = ultimo.estado ? norm(ultimo.estado.valor) : '';
+    if (r && (est === 'ofertado' || est === 'adjudicado') && GANADOS.includes(norm(r.estado))) delete ultimo.estado;
+  }
   function sugerencias(mensajes, reqPorNumero) {
     const grupos = new Map();
     (mensajes || []).forEach((m) => {
@@ -130,6 +145,7 @@
       const ultimo = {};
       ms.forEach((m) => Object.keys(m.cambios).forEach((k) => { if (CAMPOS[k]) ultimo[k] = { valor: m.cambios[k], m }; }));
       const r = reqPorNumero ? reqPorNumero(numero) : null;
+      aplicarReglas(ultimo, r);
       const campos = ORDEN_CAMPOS.filter((k) => ultimo[k]).map((k) => {
         const u = ultimo[k], f = u.m.fuente || {};
         return {

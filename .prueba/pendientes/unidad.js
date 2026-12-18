@@ -84,8 +84,19 @@ const de = (n) => sg.find((g) => g.numero === n);
 check('sugerencias: un grupo por N°', sg.length === 6, sg.map((g) => g.numero));
 check('sugerencias: lo que falta primero, los al día al final', sg[sg.length - 1].numero === 291 && sg[sg.length - 1].alDia);
 const g289 = de(289);
-check('289: el estado ya dice Adjudicado; falta solo el valor adjudicado, el más nuevo', g289.campos.length === 1 && g289.campos[0].campo === 'valorAdjudicado' && g289.campos[0].valor === 1200000 && g289.mensajes === 3, g289);
-check('289: valor ofertado ya está (no se pide)', !g289.campos.some((c) => c.campo === 'valorOfertado'));
+check('289: el estado ya dice Adjudicado; falta el valor adjudicado, el más nuevo', g289.campos.length === 2 && g289.campos[1].campo === 'valorAdjudicado' && g289.campos[1].valor === 1200000 && g289.mensajes === 3, g289);
+check('289: regla 2026-12-18, el valor ofertado es el adjudicado', g289.campos[0].campo === 'valorOfertado' && g289.campos[0].valor === 1200000 && g289.campos[0].actual === 1190000, g289);
+// Regla 2026-12-18: «Ofertado» sugerido sobre un proyecto ya Adjudicado o Cerrado no se pide
+const sgR = P.sugerencias([
+  msg(500, { estado: 'Ofertado', valorOfertado: 7304637 }, '2026-10-20T10:00:00-03:00'),
+  msg(500, { valorAdjudicado: 7185637 }, '2026-11-10T10:00:00-03:00'),
+  msg(501, { estado: 'Ofertado' }, '2026-10-20T10:00:00-03:00'),
+  msg(502, { estado: 'Ofertado' }, '2026-10-20T10:00:00-03:00')
+], (n) => ({ 500: { numero: 500, estado: 'Adjudicado' }, 501: { numero: 501, estado: 'Cerrado' }, 502: { numero: 502, estado: 'Evaluación' } })[n]);
+const g500 = sgR.find((g) => g.numero === 500);
+check('500: Ofertado sobre Adjudicado no se pide; ofertado = adjudicado', g500.campos.map((c) => c.campo + '=' + c.valor).join() === 'valorOfertado=7185637,valorAdjudicado=7185637', g500);
+check('501: Ofertado sobre Cerrado queda al día', sgR.find((g) => g.numero === 501).alDia);
+check('502: Ofertado sobre Evaluación sí se pide', sgR.find((g) => g.numero === 502).campos[0].valor === 'Ofertado');
 const g302 = de(302);
 check('302: el estado que se pide es el más nuevo (No adjudicado), con lo que dice hoy', g302.campos.find((c) => c.campo === 'estado').valor === 'No adjudicado' && g302.campos.find((c) => c.campo === 'estado').actual === 'Descartado', g302);
 check('302: el valor ofertado de la sugerencia anterior sigue pendiente', g302.campos.some((c) => c.campo === 'valorOfertado' && c.valor === 800000));
