@@ -58,7 +58,7 @@ const CARPETA = 'En curso · Mantenimiento de calderas de una comisaría fictici
 
   try {
     // 1. Lista de proyectos: sin barra lateral en ningún ancho, aunque la carpeta tenga un nombre largo
-    for (const w of [1536, 1280, 1100, 1000, 900, 760, 660, 600]) {
+    for (const w of [1536, 1280, 1100, 1000, 900, 760, 660, 600, 390]) {
       await page.setViewportSize({ width: w, height: 900 });
       await page.goto(BASE + '#/');
       await page.waitForSelector('#list-body tr');
@@ -68,6 +68,16 @@ const CARPETA = 'En curso · Mantenimiento de calderas de una comisaría fictici
       }, CARPETA);
       const d = await desborde('#list-table');
       check(`lista a ${w} px: sin desplazamiento lateral`, d && d.tabla <= 0 && d.pagina <= 0, d);
+      // Los filtros no se tapan y cada menú alcanza a mostrar su texto (2026-12-28: en el teléfono «Buscar» pedía
+      // 4 columnas de una grilla de 2 y «Tipo» e «Ingresados en» quedaban de 40 px, uno encima del otro).
+      const filtros = await page.$$eval('.viz-filtergrid > .viz-field', (es) => es.map((e) => {
+        const r = e.getBoundingClientRect();
+        return { l: e.querySelector('label').textContent, x: r.left, y: r.top, d: r.right, b: r.bottom, w: r.width };
+      }));
+      const tapados = filtros.flatMap((a, i) => filtros.slice(i + 1)
+        .filter((b) => a.x < b.d - 1 && b.x < a.d - 1 && a.y < b.b - 1 && b.y < a.b - 1).map((b) => `${a.l} / ${b.l}`));
+      const angostos = filtros.filter((f) => f.w < 120).map((f) => `${f.l} ${Math.round(f.w)} px`);
+      check(`lista a ${w} px: los filtros no se tapan y miden 120 px o más`, filtros.length === 4 && !tapados.length && !angostos.length, { tapados, angostos });
       const ancho = await visible('#list-head th.col-resp');
       const enLinea = await visible('#list-body .proj-sub.en-linea');
       if (w > 1100) check(`lista a ${w} px: columnas Responsable y Utilidad por día-hombre`, ancho && !enLinea && await visible('#list-head th.col-dh'));

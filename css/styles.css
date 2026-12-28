@@ -703,8 +703,11 @@ button.estado svg { width: 11px; height: 11px; fill: none; stroke: currentColor;
 /* ---- Barra de filtros del listado (Centro de Costos) ------------------------ */
 .viz-filterbar { background: var(--surface-card); border: 1px solid var(--border-hairline); border-radius: 10px; padding: 14px 16px 12px; margin-bottom: 16px; }
 .viz-filtergrid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px 12px; }
+.viz-filtergrid .span-8 { grid-column: span 8; }
 .viz-filtergrid .span-6 { grid-column: span 6; }
+.viz-filtergrid .span-4 { grid-column: span 4; }
 .viz-filtergrid .span-3 { grid-column: span 3; }
+.viz-filtergrid .span-2 { grid-column: span 2; }
 .viz-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .viz-field label { font-size: 11px; color: var(--text-muted); font-weight: 700; }
 .viz-field input, .viz-field select { font-size: 13px; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border-hairline); background-color: var(--surface-1); color: var(--text-primary); width: 100%; min-width: 0; height: 34px; }
@@ -721,10 +724,15 @@ button.estado svg { width: 11px; height: 11px; fill: none; stroke: currentColor;
 .viz-chip:hover .x { background: var(--brand-orange); color: #000; }
 .viz-clearbtn { font-size: 12px; font-weight: 700; background: transparent; border: 1px solid var(--border-hairline); color: var(--text-secondary); border-radius: 7px; padding: 5px 12px; cursor: pointer; margin-left: auto; }
 .viz-clearbtn:hover { background: var(--surface-1); color: var(--text-primary); }
+/* En el teléfono la grilla tiene 2 columnas: un campo que pedía más (span-4, span-8) creaba columnas de más y
+   aplastaba los menús contra el siguiente. Los anchos van por clase (también los de abajo, de la lista). El
+   último campo, si queda solo en su fila, la ocupa entera. */
 @media (max-width: 760px) {
   .viz-filtergrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .viz-filtergrid .span-6 { grid-column: span 2; }
-  .viz-filtergrid .span-3 { grid-column: span 1; }
+  .viz-filtergrid .span-8, .viz-filtergrid .span-6, .viz-filtergrid .span-4 { grid-column: span 2; }
+  .viz-filtergrid .span-3, .viz-filtergrid .span-2 { grid-column: span 1; }
+  .viz-filtergrid > .viz-field.span-3:last-child:nth-child(even),
+  .viz-filtergrid > .viz-field.span-2:last-child:nth-child(even) { grid-column: span 2; }
 }
 
 .proj-title { font-weight: 700; color: var(--text-primary); }
@@ -1141,8 +1149,6 @@ select.ci { align-items: center; }   /* con appearance: base-select el texto que
 }
 
 /* ---- Listado: estados como filtro directo ------------------------------------ */
-.viz-filtergrid .span-8 { grid-column: span 8; }
-.viz-filtergrid .span-4 { grid-column: span 4; }
 .filtro-estados { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
 .filtro-estados .fe-l { font-size: 11px; font-weight: 700; color: var(--text-muted); margin-right: 4px; }
 .chip-estado { min-height: 28px; padding: 3px 10px; font-size: 12px; }
