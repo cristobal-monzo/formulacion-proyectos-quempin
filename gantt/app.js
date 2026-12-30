@@ -389,11 +389,24 @@
     pintarCarpeta();
     pintarFilas();
   }
+  /* Dentro del Portal, las cartas del año elegido en su cabecera (../js/filtro-anio.js): las que tienen trabajo en ese año;
+     sin tareas o sin fechas, el de su última modificación. */
+  const QAn = window.QuempinAnio;
+  function aniosDe(c) {
+    const s = resumenDe(c);
+    const a = s && !s.r.abiertas ? QAn.deFecha(QG.aIso(s.r.inicio)) : null, b = a ? QAn.deFecha(QG.aIso(s.r.termino)) : null;
+    if (a && b) return Array.from({ length: b - a + 1 }, (_, i) => a + i);
+    return [QAn.deFecha(c.modificado) || QAn.SIN_FECHA];
+  }
+  const elAnioDe = (c) => { const as = aniosDe(c); return as.find(QAn.vale) || as[as.length - 1]; };
+  QAn.alCambiar(() => pintarFilas());
   function pintarFilas() {
     const tb = $('#g-lista');
     if (!tb) return;
+    const delAnio = QAn.filtrar(D.all(), elAnioDe);
+    QAn.nota(delAnio.fuera, 'carta', 'cartas', $('.viz-filterbar'));
     const q = norm(state.q.trim());
-    const lista = D.all().slice().sort((a, b) => String(b.modificado || '').localeCompare(String(a.modificado || '')))
+    const lista = delAnio.dentro.sort((a, b) => String(b.modificado || '').localeCompare(String(a.modificado || '')))
       .filter((c) => !q || norm([c.nombre, c.proyecto && c.proyecto.codigo, c.proyecto && c.proyecto.titulo, c.proyecto && c.proyecto.cliente].join(' ')).includes(q));
     pintar(tb, lista.length ? lista.map((c) => {
       const s = resumenDe(c);
@@ -409,7 +422,7 @@
         <td data-label="Modificada" class="small">${esc(fechaHora(c.modificado))}${c.modificadoPor ? ` · ${esc(c.modificadoPor)}` : ''}</td>
         <td class="cell-actions"><button type="button" class="icon-btn" data-menu="carta" data-uid="${esc(c.uid)}" aria-haspopup="menu" aria-expanded="false" aria-label="Acciones de ${esc(titulo(c))}">${ICON.more}</button></td>
       </tr>`;
-    }).join('') : '<tr><td colspan="9" class="muted">Ninguna carta coincide con la búsqueda.</td></tr>');
+    }).join('') : `<tr><td colspan="9" class="muted">${q ? 'Ninguna carta coincide con la búsqueda.' : 'Ninguna carta del año elegido.'}</td></tr>`);
   }
 
   /* Elegir un proyecto del Formulador (o ninguno: carta suelta). Devuelve 'p:<uid>', 'suelta' o null. */

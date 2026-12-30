@@ -70,6 +70,11 @@
     const m = /^(\d{4})-(\d{2})/.exec(String(p.fecha || ''));
     return m ? `${m[1]}-${m[2]}` : '';
   };
+  /* El año del proyecto para el selector del Portal (js/filtro-anio.js): el de su N° si lo lleva (27001 → 2027) o el del
+     mes en que se ingresó. Fuera del Portal no se filtra nada. */
+  const QAn = window.QuempinAnio;
+  const anioDe = (p) => QAn.deN(window.QHerramientas && window.QHerramientas.reqDe(p)) || QAn.deFecha(mesIngreso(p));
+  const delAnio = () => QAn.filtrar(S.all(), anioDe).dentro;
   /* «2026-06» → «Junio 2026» */
   const nombreMes = (ym) => {
     const [a, m] = ym.split('-').map(Number);
@@ -1388,7 +1393,8 @@
   }
 
   function renderList() {
-    const all = S.all();
+    const todos = S.all();
+    const all = todos.length ? delAnio() : todos;
     document.title = 'Proyectos — Formulación QUEMPIN';
     const L = state.list;
     const opcionesResp = opcionesResponsable(all, L);
@@ -1397,11 +1403,11 @@
     app.innerHTML = `<div class="viz-container page">
       <div class="page-head">
         <div>
-          <h2>Proyectos${all.length ? ' ' + info('Ábrelo para seguir donde quedó: bajo su estado dice qué sigue.') : ''}</h2>
-          ${all.length ? '' : '<p>Aquí se crean los proyectos de QUEMPIN y se siguen de la formulación a la ejecución.</p>'}
+          <h2>Proyectos${todos.length ? ' ' + info('Ábrelo para seguir donde quedó: bajo su estado dice qué sigue.') : ''}</h2>
+          ${todos.length ? '' : '<p>Aquí se crean los proyectos de QUEMPIN y se siguen de la formulación a la ejecución.</p>'}
           <p class="compartida-linea" id="compartida-linea" hidden></p>
         </div>
-        ${all.length ? `<div class="actions">
+        ${todos.length ? `<div class="actions">
           <button class="btn btn-primario" data-act="nuevo">${ICON.plus}Nuevo proyecto</button>
           <button class="btn" data-act="importar">${ICON.upload}Importar</button>
           <button class="btn" data-menu="list-more" aria-haspopup="menu" aria-expanded="false" aria-label="Más acciones">${ICON.more}Más${ICON.caret}</button>
@@ -1410,7 +1416,7 @@
       ${avisoEnlace()}
       <div id="compartida"></div>
       <div id="pendientes">${pend.html}</div>
-      ${all.length ? `
+      ${todos.length ? `
         <div class="kpis" id="list-kpis"></div>
         <div class="viz-filterbar">
           <div class="viz-filtergrid">
@@ -1439,7 +1445,7 @@
           </table>
         </div>` : emptyHub()}
     </div>`;
-    if (all.length) refreshList();
+    if (todos.length) refreshList();
     pintarCompartida();
     pintarPendientes();
   }
@@ -1463,7 +1469,7 @@
   function listFiltered() {
     const L = state.list;
     const q = norm(L.q.trim());
-    return S.all()
+    return delAnio()
       .filter((p) => !L.estado || p.estado === L.estado)
       .filter((p) => pasaResponsable(p, L.resp))
       .filter((p) => !L.mes || mesIngreso(p) === L.mes)
@@ -1505,12 +1511,15 @@
       if (!state.project && $('#list-body')) refreshList();
     }, 0);
   };
+  // El Portal cambió el año: la lista se vuelve a dibujar (los meses y los responsables también son los de ese año)
+  QAn.alCambiar(() => { if (!state.project && $('#list-body')) renderList(); });
   document.addEventListener('pointerup', soltarLista, true);
   document.addEventListener('pointercancel', soltarLista, true);
   window.addEventListener('blur', soltarLista);   // soltado fuera de la ventana
 
   function refreshList() {
     if (listaApretada) { listaPendiente = true; return; }
+    QAn.nota(QAn.filtrar(S.all(), anioDe).fuera, 'proyecto', 'proyectos', $('#list-kpis'));
     const list = listFiltered();
     const rs = new Map(list.map((p) => [p.uid, computeProject(p)]));
     renderListKpis(list, rs);
@@ -1570,7 +1579,7 @@
     const el = $('#list-foot');
     if (!el) return;
     const L = state.list;
-    const total = S.all().length;
+    const total = delAnio().length;
     const chips = [];
     if (L.q) chips.push(['q', 'Búsqueda', L.q]);
     if (L.estado) chips.push(['estado', 'Estado', L.estado]);
